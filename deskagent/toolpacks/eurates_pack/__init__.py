@@ -1,8 +1,14 @@
 """The eurates toolpack: the only place in deskagent allowed to import eurates."""
 
 from deskagent.registry.registry import ToolRegistry
-from deskagent.toolpacks.eurates_pack.curves import CreateMarketSession, DescribeSession
+from deskagent.toolpacks.eurates_pack.curves import (
+    CreateMarketSession,
+    DescribeSession,
+    GetForwardSwapRate,
+    GetZeroRates,
+)
 from deskagent.toolpacks.eurates_pack.session import SessionStore
+from deskagent.toolpacks.eurates_pack.vol import GetSmile
 
 
 def register_eurates_tools(
@@ -10,7 +16,8 @@ def register_eurates_tools(
 ) -> SessionStore:
     """Register every implemented eurates_pack tool onto `registry`.
 
-    Ticket T2 wires create_market_session and describe_session; later
+    Ticket T2 wired create_market_session and describe_session; Ticket T3
+    adds get_zero_rates, get_forward_swap_rate, and get_smile. Later
     tickets add more tools to this same function as they land. All tools
     share one SessionStore — pass one in explicitly (e.g. in tests, to
     assert on its build_count) or let this create a fresh one.
@@ -18,4 +25,7 @@ def register_eurates_tools(
     store = store if store is not None else SessionStore()
     registry.register(CreateMarketSession(store))
     registry.register(DescribeSession(store))
+    registry.register(GetZeroRates(store))
+    registry.register(GetForwardSwapRate(store))
+    registry.register(GetSmile(store))
     return store

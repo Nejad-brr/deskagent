@@ -1,8 +1,9 @@
-"""Tools 1-2 (of 4) over MarketSession: create_market_session, describe_session.
+"""Tools 1-4 over MarketSession: create_market_session, describe_session,
+get_zero_rates, get_forward_swap_rate.
 
-Tools 3-4 (get_zero_rates, get_forward_swap_rate) join this module in
-Ticket T3, per BLUEPRINT.md §2's repo map. This module and session.py are
-the only places allowed to import eurates directly (CLAUDE.md repo map).
+Tool 5 (get_smile) lives in vol.py, per BLUEPRINT.md §2's repo map. This
+module, vol.py, and session.py are the only places allowed to import
+eurates directly (CLAUDE.md repo map).
 """
 
 import time
@@ -10,6 +11,7 @@ import uuid
 from datetime import date
 from typing import Literal
 
+from eurates.conventions.schedule import add_tenor
 from eurates.data.synthetic import (
     SAMPLE_ESTR_OIS,
     SAMPLE_EURIBOR6M_DEPOSIT,
@@ -18,7 +20,10 @@ from eurates.data.synthetic import (
     sample_swaption_market,
 )
 from eurates.instruments.linear import make_deposit, make_irs, make_ois
-from pydantic import BaseModel, ConfigDict
+from eurates.instruments.swaption import annuity as swaption_annuity
+from eurates.instruments.swaption import forward_swap_rate as swaption_forward_swap_rate
+from eurates.instruments.swaption import make_swaption
+from pydantic import BaseModel, ConfigDict, Field
 
 from deskagent.registry.base import Tool, ToolError
 from deskagent.toolpacks.eurates_pack.session import (
@@ -213,5 +218,183 @@ class DescribeSession(Tool):
             source=session.source,
             parent_id=session.parent_id,
             applied_shifts=session.applied_shifts,
+            meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
+        )
+
+
+class GetZeroRates(Tool):
+    """Read discount factors and zero rates off a bootstrapped curve.
+
+    Zero rates are continuously-compounded, ACT/365F (`Curve.zero_rate`'s own
+    convention: P(0,t) = exp(-z*t) with t measured in ACT/365F years from the
+    session's valuation date). The query point for a tenor is
+    `add_tenor(valuation_date, tenor)` — an unadjusted calendar date, not a
+    business-day-rolled swap pillar, since this is a curve read rather than a
+    cashflow date.
+
+    When to use: whenever a query needs one or more point zero rates or
+    discount factors off the ESTR or Euribor 6M curve of an existing session.
+    When NOT to use: don't use this for forward swap rates (use
+    get_forward_swap_rate) or for vol/SABR lookups (use get_smile). At most
+    12 tenors per call — split larger requests across multiple calls.
+
+    Example:
+        run(Input(session_id="base-a1b2c3d4", curve="estr", tenors=["2Y", "10Y"]))
+        # -> Output(session_id="base-a1b2c3d4",
+        #           rates=[ZeroRatePoint(tenor="2Y", zero_rate_pct=1.87, df=0.9631),
+        #                  ZeroRatePoint(tenor="10Y", zero_rate_pct=2.28, df=0.7986)],
+        #           meta=ToolMeta(compute_ms=...))
+    """
+
+    name = "get_zero_rates"
+    description = (
+        "Read discount factors and continuously-compounded ACT/365F zero rates (in %) "
+        "at up to 12 tenors off the ESTR or Euribor 6M curve of an existing session. "
+        "Returns ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or "
+        "code='VALIDATION' for more than 12 tenors or an unparseable tenor string."
+    )
+
+    class Input(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        curve: Literal["estr", "euribor6m"]
+        tenors: list[str] = Field(min_length=1, max_length=12)
+
+    class ZeroRatePoint(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        tenor: str
+        zero_rate_pct: float
+        df: float
+
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        rates: list["GetZeroRates.ZeroRatePoint"]
+        meta: ToolMeta
+
+    def __init__(self, store: SessionStore):
+        self._store = store
+
+    def run(self, input: "GetZeroRates.Input"):
+        start = time.perf_counter()
+
+        session = self._store.get(input.session_id)
+        if session is None:
+            known = ", ".join(self._store.session_ids()) or "<no sessions created yet>"
+            return ToolError(
+                code="UNKNOWN_SESSION",
+                message=f"no session with id {input.session_id!r}",
+                hint=f"existing sessions: {known}. Call create_market_session first.",
+            )
+
+        handles = self._store.get_handles(input.session_id)
+        curve = handles.estr_curve if input.curve == "estr" else handles.euribor_curve
+
+        rates = []
+        for tenor in input.tenors:
+            try:
+                d = add_tenor(session.valuation_date, tenor)
+                zero_rate_pct = curve.zero_rate(d) * 100
+                df = curve.df(d)
+            except ValueError as exc:
+                return ToolError(
+                    code="VALIDATION",
+                    message=f"invalid tenor {tenor!r}: {exc}",
+                    hint="tenors must look like '2Y', '18M', '10Y'",
+                )
+            rates.append(
+                GetZeroRates.ZeroRatePoint(tenor=tenor, zero_rate_pct=zero_rate_pct, df=df)
+            )
+
+        return GetZeroRates.Output(
+            session_id=input.session_id,
+            rates=rates,
+            meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
+        )
+
+
+class GetForwardSwapRate(Tool):
+    """Compute the forward par swap rate and annuity for an expiry x tenor swaption underlying.
+
+    Wraps `eurates.instruments.swaption.forward_swap_rate` and `.annuity`
+    over the schedules `make_swaption` builds: Euribor 6M float leg
+    (projection curve) discounted on ESTR, annual 30E/360 fixed leg.
+
+    When to use: to get the forward swap rate or annuity underlying a
+    swaption, e.g. before pricing it or as an input to a CMS calculation.
+    When NOT to use: don't use this for a vol/SABR lookup (use get_smile) or
+    a plain curve zero rate (use get_zero_rates).
+
+    Example:
+        run(Input(session_id="base-a1b2c3d4", expiry="5Y", tenor="30Y"))
+        # -> Output(session_id="base-a1b2c3d4", expiry="5Y", tenor="30Y",
+        #           forward_pct=2.41, annuity=18.73, meta=ToolMeta(compute_ms=...))
+    """
+
+    name = "get_forward_swap_rate"
+    description = (
+        "Compute the forward par swap rate (%) and annuity for a given expiry x tenor "
+        "swaption underlying (Euribor 6M vs annual fixed, ESTR discounting). Returns "
+        "ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or "
+        "code='VALIDATION' for an unparseable expiry or tenor string."
+    )
+
+    class Input(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        expiry: str
+        tenor: str
+
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        expiry: str
+        tenor: str
+        forward_pct: float
+        annuity: float
+        meta: ToolMeta
+
+    def __init__(self, store: SessionStore):
+        self._store = store
+
+    def run(self, input: "GetForwardSwapRate.Input"):
+        start = time.perf_counter()
+
+        session = self._store.get(input.session_id)
+        if session is None:
+            known = ", ".join(self._store.session_ids()) or "<no sessions created yet>"
+            return ToolError(
+                code="UNKNOWN_SESSION",
+                message=f"no session with id {input.session_id!r}",
+                hint=f"existing sessions: {known}. Call create_market_session first.",
+            )
+
+        handles = self._store.get_handles(input.session_id)
+
+        try:
+            swpt = make_swaption(session.valuation_date, input.expiry, input.tenor, strike=0.0)
+        except ValueError as exc:
+            return ToolError(
+                code="VALIDATION",
+                message=f"invalid expiry/tenor ({input.expiry!r}, {input.tenor!r}): {exc}",
+                hint="expiry and tenor must look like '5Y', '18M', '30Y'",
+            )
+
+        forward = swaption_forward_swap_rate(
+            swpt.fixed_schedule, swpt.float_schedule, handles.euribor_curve, handles.estr_curve
+        )
+        ann = swaption_annuity(swpt.fixed_schedule, handles.estr_curve)
+
+        return GetForwardSwapRate.Output(
+            session_id=input.session_id,
+            expiry=input.expiry,
+            tenor=input.tenor,
+            forward_pct=forward * 100,
+            annuity=ann,
             meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
         )

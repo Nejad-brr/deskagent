@@ -221,6 +221,10 @@ later without touching tools.
   `hint="try method='hagan' or a smaller shift"`. The agent is prompted to read `hint`
   and recover.
 - Every output includes `session_id` echo + a `meta.compute_ms` field for the tracer.
+- **Date convention for curve reads**: a zero rate or df at tenor N is a raw curve read at
+  `add_tenor(valuation_date, N)`, unadjusted (no spot lag, no business-day roll). Instrument
+  cashflow dates, by contrast, follow eurates conventions (spot lag and business-day
+  adjustment). Tools must never mix the two semantics.
 
 ### 4.3 The 13 tools (grounded in the actual eurates API)
 

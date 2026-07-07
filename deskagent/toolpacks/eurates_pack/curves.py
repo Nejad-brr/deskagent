@@ -35,23 +35,35 @@ from deskagent.toolpacks.eurates_pack.session import (
 )
 
 
-def _max_curve_reprice_error_bp(valuation_date: date, estr, euribor) -> float:
+def _max_curve_reprice_error_bp(
+    valuation_date: date,
+    ois_quotes: dict[str, float],
+    depo_quotes: dict[str, float],
+    irs_quotes: dict[str, float],
+    estr,
+    euribor,
+) -> float:
     """Recompute the worst calibration-instrument repricing error, in bp of rate.
 
-    `sample_swaption_market` bootstraps internally via `bootstrap()`, which
-    only raises if the error exceeds its own 1e-3 bp tolerance — it never
-    returns the residuals. We rebuild the same instruments from the
-    published synthetic quotes to surface an actual number for the tool
-    output and trace, instead of just trusting that bootstrap() didn't raise.
+    `bootstrap()` only raises if the error exceeds its own 1e-3 bp
+    tolerance — it never returns the residuals. We rebuild the same
+    instruments from the quote dicts actually used to build `estr`/
+    `euribor` to surface an actual number for the tool output and trace,
+    instead of just trusting that bootstrap() didn't raise.
+
+    Quote dicts are taken as explicit arguments (rather than reading the
+    SAMPLE_* module constants directly) so this same helper can verify a
+    scenario session's BUMPED quotes (Ticket T5's run_curve_scenario), not
+    just the base synthetic market.
     """
     errors_bp = []
-    for tenor, quote in SAMPLE_ESTR_OIS.items():
+    for tenor, quote in ois_quotes.items():
         ins = make_ois(valuation_date, tenor, quote)
         errors_bp.append(abs(ins.par_rate(estr) - quote) * 1e4)
-    for tenor, quote in SAMPLE_EURIBOR6M_DEPOSIT.items():
+    for tenor, quote in depo_quotes.items():
         ins = make_deposit(valuation_date, tenor, quote)
         errors_bp.append(abs(ins.par_rate(euribor) - quote) * 1e4)
-    for tenor, quote in SAMPLE_EURIBOR6M_IRS.items():
+    for tenor, quote in irs_quotes.items():
         ins = make_irs(valuation_date, tenor, quote)
         errors_bp.append(abs(ins.par_rate(euribor, estr) - quote) * 1e4)
     return max(errors_bp)
@@ -135,12 +147,25 @@ class CreateMarketSession(Tool):
 
         val_date = input.valuation_date or SAMPLE_VALUATION_DATE
         cube, quotes, estr, euribor = sample_swaption_market(val_date)
-        curve_reprice_error_bp = _max_curve_reprice_error_bp(val_date, estr, euribor)
+        ois_quotes = dict(SAMPLE_ESTR_OIS)
+        depo_quotes = dict(SAMPLE_EURIBOR6M_DEPOSIT)
+        irs_quotes = dict(SAMPLE_EURIBOR6M_IRS)
+        curve_reprice_error_bp = _max_curve_reprice_error_bp(
+            val_date, ois_quotes, depo_quotes, irs_quotes, estr, euribor
+        )
         cube_fit_error_bp = _max_cube_fit_error_bp(quotes)
 
         session_id = f"base-{uuid.uuid4().hex[:8]}"
         session = MarketSession(session_id=session_id, valuation_date=val_date, source="synthetic")
-        handles = SessionHandles(estr_curve=estr, euribor_curve=euribor, cube=cube, quotes=quotes)
+        handles = SessionHandles(
+            estr_curve=estr,
+            euribor_curve=euribor,
+            cube=cube,
+            vol_quotes=quotes,
+            ois_quotes=ois_quotes,
+            depo_quotes=depo_quotes,
+            irs_quotes=irs_quotes,
+        )
         self._store.create(session, handles)
 
         return CreateMarketSession.Output(

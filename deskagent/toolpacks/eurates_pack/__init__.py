@@ -13,6 +13,7 @@ from deskagent.toolpacks.eurates_pack.curves import (
     GetForwardSwapRate,
     GetZeroRates,
 )
+from deskagent.toolpacks.eurates_pack.scenario import RunCurveScenario
 from deskagent.toolpacks.eurates_pack.session import SessionStore
 from deskagent.toolpacks.eurates_pack.vol import GetSmile
 
@@ -24,11 +25,12 @@ def register_eurates_tools(
 
     Ticket T2 wired create_market_session and describe_session; Ticket T3
     added get_zero_rates, get_forward_swap_rate, and get_smile; Ticket T4
-    adds the CMS tools (compute_cms_forward, price_cms_spread_option,
-    price_steepener_coupon, solve_implied_correlation). Later tickets add
-    more tools to this same function as they land. All tools share one
-    SessionStore — pass one in explicitly (e.g. in tests, to assert on its
-    build_count) or let this create a fresh one.
+    added the CMS tools (compute_cms_forward, price_cms_spread_option,
+    price_steepener_coupon, solve_implied_correlation); Ticket T5 adds the
+    scenario engine (run_curve_scenario). Later tickets add more tools to
+    this same function as they land. All tools share one SessionStore —
+    pass one in explicitly (e.g. in tests, to assert on its build_count) or
+    let this create a fresh one.
     """
     store = store if store is not None else SessionStore()
     registry.register(CreateMarketSession(store))
@@ -40,4 +42,5 @@ def register_eurates_tools(
     registry.register(PriceCmsSpreadOption(store))
     registry.register(PriceSteepenerCoupon(store))
     registry.register(SolveImpliedCorrelation(store))
+    registry.register(RunCurveScenario(store))
     return store

@@ -72,16 +72,26 @@ class SessionHandles:
         estr_curve: bootstrapped ESTR discount curve.
         euribor_curve: bootstrapped Euribor 6M projection curve.
         cube: calibrated swaption VolCube.
-        quotes: the raw (expiry_tenor, swap_tenor) -> smile-quote dict
+        vol_quotes: the raw (expiry_tenor, swap_tenor) -> smile-quote dict
             returned by eurates.data.synthetic.sample_swaption_market, kept
             around for tools that need the underlying strikes/vols (e.g.
             get_smile, Ticket T3).
+        ois_quotes: ESTR OIS calibration-instrument par rates (tenor ->
+            decimal rate) used to bootstrap estr_curve. Kept so
+            run_curve_scenario (Ticket T5) can bump a COPY of these and
+            re-bootstrap without ever mutating this session's own curve.
+        depo_quotes: Euribor 6M deposit (fixing) quote(s), same purpose.
+        irs_quotes: Euribor 6M IRS calibration-instrument par rates, same
+            purpose.
     """
 
     estr_curve: Curve
     euribor_curve: Curve
     cube: VolCube
-    quotes: dict
+    vol_quotes: dict
+    ois_quotes: dict[str, float]
+    depo_quotes: dict[str, float]
+    irs_quotes: dict[str, float]
 
 
 class SessionStore:

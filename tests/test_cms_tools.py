@@ -1,0 +1,361 @@
+"""Offline unit tests for Ticket T4's CMS tools: compute_cms_forward,
+price_cms_spread_option, price_steepener_coupon, solve_implied_correlation.
+
+These call eurates directly (local NumPy/SciPy static replication and
+copula pricing) but never the Anthropic API, so they comply with
+CLAUDE.md rule 3. The central acceptance criterion (BLUEPRINT.md §9,
+Ticket T4) is reproducing examples/03_cms_steepener.py's numbers to 1e-8
+via the tools: CMS forwards 30Y/2Y at expiry 5Y, the steepener coupon at
+rho=0.75, and an implied-correlation round trip. Session creation is the
+only slow part (~0.5s calibration); every CMS computation itself is a few
+ms, so one module-scoped session is shared across the numeric-comparison
+tests instead of rebuilding it per test.
+"""
+
+import pytest
+from eurates.cms.convexity import AnnuityMapping, cms_rate
+from eurates.cms.spread import (
+    SmileMarginal,
+    capped_floored_spread_coupon,
+    spread_option_copula,
+    spread_option_normal,
+)
+from eurates.instruments.swaption import make_swaption
+
+from deskagent.registry.base import ToolError
+from deskagent.registry.registry import ToolRegistry
+from deskagent.toolpacks.eurates_pack import register_eurates_tools
+from deskagent.toolpacks.eurates_pack.cms import (
+    ComputeCmsForward,
+    PriceCmsSpreadOption,
+    PriceSteepenerCoupon,
+    SolveImpliedCorrelation,
+)
+
+TOL = 1e-8
+
+
+@pytest.fixture(scope="module")
+def registry_and_store():
+    registry = ToolRegistry()
+    store = register_eurates_tools(registry)
+    return registry, store
+
+
+@pytest.fixture(scope="module")
+def session(registry_and_store):
+    registry, store = registry_and_store
+    created = registry.dispatch("create_market_session", {"source": "synthetic"})
+    return registry, store, created.session_id
+
+
+def _expected_cms30_cms2(store, session_id, expiry):
+    """Recompute the 30Y/2Y CMS legs directly via eurates, for comparison."""
+    market = store.get(session_id)
+    handles = store.get_handles(session_id)
+    swpt = make_swaption(market.valuation_date, expiry, "30Y", strike=0.0)
+    expiry_years = swpt.expiry_time(handles.estr_curve)
+    p30 = handles.cube.params_at(expiry_years, 30.0)
+    p2 = handles.cube.params_at(expiry_years, 2.0)
+    map30 = AnnuityMapping(30, 1.0)
+    map2 = AnnuityMapping(2, 1.0)
+    return p30, p2, cms_rate(p30, map30), cms_rate(p2, map2)
+
+
+# --------------------------------------------------------------------- #
+# compute_cms_forward
+# --------------------------------------------------------------------- #
+@pytest.mark.slow
+@pytest.mark.parametrize("tenor", ["30Y", "2Y"])
+def test_compute_cms_forward_matches_example_numbers(session, tenor):
+    registry, store, session_id = session
+
+    result = registry.dispatch(
+        "compute_cms_forward", {"session_id": session_id, "expiry": "5Y", "tenor": tenor}
+    )
+
+    assert isinstance(result, ComputeCmsForward.Output)
+    p30, p2, cms30, cms2 = _expected_cms30_cms2(store, session_id, "5Y")
+    params, expected_cms = (p30, cms30) if tenor == "30Y" else (p2, cms2)
+
+    assert result.swap_forward_pct / 100 == pytest.approx(params.forward, abs=TOL)
+    assert result.cms_rate_pct / 100 == pytest.approx(expected_cms, abs=TOL)
+    assert result.ca_replication_bp / 1e4 == pytest.approx(expected_cms - params.forward, abs=TOL)
+
+
+def test_compute_cms_forward_unknown_session_returns_tool_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "compute_cms_forward", {"session_id": "does-not-exist", "expiry": "5Y", "tenor": "30Y"}
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "UNKNOWN_SESSION"
+
+
+@pytest.mark.slow
+def test_compute_cms_forward_non_whole_year_tenor_is_validation_error(session):
+    registry, _store, session_id = session
+
+    result = registry.dispatch(
+        "compute_cms_forward", {"session_id": session_id, "expiry": "5Y", "tenor": "18M"}
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+@pytest.mark.slow
+def test_compute_cms_forward_bad_tenor_is_validation_error(session):
+    registry, _store, session_id = session
+
+    result = registry.dispatch(
+        "compute_cms_forward", {"session_id": session_id, "expiry": "5Y", "tenor": "bogus"}
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+# --------------------------------------------------------------------- #
+# price_cms_spread_option
+# --------------------------------------------------------------------- #
+@pytest.mark.slow
+def test_price_cms_spread_option_copula_matches_direct_eurates_call(session):
+    registry, store, session_id = session
+
+    result = registry.dispatch(
+        "price_cms_spread_option",
+        {
+            "session_id": session_id,
+            "expiry": "5Y",
+            "strike_pct": 0.0,
+            "rho": 0.75,
+            "method": "copula",
+        },
+    )
+
+    assert isinstance(result, PriceCmsSpreadOption.Output)
+    p30, p2, cms30, cms2 = _expected_cms30_cms2(store, session_id, "5Y")
+    m30 = SmileMarginal(p30, mean=cms30)
+    m2 = SmileMarginal(p2, mean=cms2)
+    expected_premium = spread_option_copula(m30, m2, 0.75, strike=0.0)
+
+    assert result.premium_bp / 1e4 == pytest.approx(expected_premium, abs=TOL)
+    assert result.cms30_pct / 100 == pytest.approx(cms30, abs=TOL)
+    assert result.cms2_pct / 100 == pytest.approx(cms2, abs=TOL)
+
+
+@pytest.mark.slow
+def test_price_cms_spread_option_normal_method_matches_direct_eurates_call(session):
+    registry, store, session_id = session
+
+    result = registry.dispatch(
+        "price_cms_spread_option",
+        {
+            "session_id": session_id,
+            "expiry": "5Y",
+            "strike_pct": 0.0,
+            "rho": 0.5,
+            "method": "normal",
+        },
+    )
+
+    assert isinstance(result, PriceCmsSpreadOption.Output)
+    p30, p2, cms30, cms2 = _expected_cms30_cms2(store, session_id, "5Y")
+    sigma30, sigma2 = p30.vol(p30.forward), p2.vol(p2.forward)
+    expected_premium = spread_option_normal(cms30, cms2, sigma30, sigma2, 0.5, 0.0, p30.expiry)
+
+    assert result.premium_bp / 1e4 == pytest.approx(expected_premium, abs=TOL)
+
+
+def test_price_cms_spread_option_rho_out_of_range_is_validation_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "price_cms_spread_option",
+        {
+            "session_id": "does-not-matter",
+            "expiry": "5Y",
+            "strike_pct": 0.0,
+            "rho": 1.5,
+            "method": "copula",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+def test_price_cms_spread_option_invalid_method_is_validation_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "price_cms_spread_option",
+        {
+            "session_id": "does-not-matter",
+            "expiry": "5Y",
+            "strike_pct": 0.0,
+            "rho": 0.5,
+            "method": "bogus",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+def test_price_cms_spread_option_unknown_session_returns_tool_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "price_cms_spread_option",
+        {
+            "session_id": "does-not-exist",
+            "expiry": "5Y",
+            "strike_pct": 0.0,
+            "rho": 0.5,
+            "method": "copula",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "UNKNOWN_SESSION"
+
+
+# --------------------------------------------------------------------- #
+# price_steepener_coupon
+# --------------------------------------------------------------------- #
+@pytest.mark.slow
+def test_price_steepener_coupon_matches_example_at_rho_075(session):
+    registry, store, session_id = session
+
+    result = registry.dispatch(
+        "price_steepener_coupon", {"session_id": session_id, "expiry": "5Y", "rho": 0.75}
+    )
+
+    assert isinstance(result, PriceSteepenerCoupon.Output)
+    p30, p2, cms30, cms2 = _expected_cms30_cms2(store, session_id, "5Y")
+    m30 = SmileMarginal(p30, mean=cms30)
+    m2 = SmileMarginal(p2, mean=cms2)
+    expected_coupon = capped_floored_spread_coupon(
+        m30, m2, rho=0.75, leverage=4.0, floor=0.0, cap=0.06
+    )
+
+    assert result.expected_coupon_pct / 100 == pytest.approx(expected_coupon, abs=TOL)
+    assert result.cms30_pct / 100 == pytest.approx(cms30, abs=TOL)
+    assert result.cms2_pct / 100 == pytest.approx(cms2, abs=TOL)
+
+
+def test_price_steepener_coupon_rho_out_of_range_is_validation_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "price_steepener_coupon",
+        {"session_id": "does-not-matter", "expiry": "5Y", "rho": -1.5},
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+def test_price_steepener_coupon_unknown_session_returns_tool_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "price_steepener_coupon", {"session_id": "does-not-exist", "expiry": "5Y", "rho": 0.5}
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "UNKNOWN_SESSION"
+
+
+# --------------------------------------------------------------------- #
+# solve_implied_correlation
+# --------------------------------------------------------------------- #
+@pytest.mark.slow
+def test_solve_implied_correlation_roundtrip_recovers_original_rho(session):
+    registry, _store, session_id = session
+    rho_original = 0.75
+
+    priced = registry.dispatch(
+        "price_cms_spread_option",
+        {
+            "session_id": session_id,
+            "expiry": "5Y",
+            "strike_pct": 0.0,
+            "rho": rho_original,
+            "method": "copula",
+        },
+    )
+    assert isinstance(priced, PriceCmsSpreadOption.Output)
+
+    solved = registry.dispatch(
+        "solve_implied_correlation",
+        {
+            "session_id": session_id,
+            "market_premium_bp": priced.premium_bp,
+            "strike_pct": 0.0,
+            "expiry": "5Y",
+        },
+    )
+
+    assert isinstance(solved, SolveImpliedCorrelation.Output)
+    assert solved.rho_implied == pytest.approx(rho_original, abs=1e-6)
+
+
+@pytest.mark.slow
+def test_solve_implied_correlation_unattainable_premium_returns_no_solution(session):
+    registry, _store, session_id = session
+
+    # A spread caplet premium is E[(CMS30-CMS2-K)^+] >= 0 always; a negative
+    # target premium is unattainable at any rho in [-0.999, 0.999], so brentq
+    # can't bracket a root.
+    result = registry.dispatch(
+        "solve_implied_correlation",
+        {
+            "session_id": session_id,
+            "market_premium_bp": -10.0,
+            "strike_pct": 0.0,
+            "expiry": "5Y",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "NO_SOLUTION"
+
+
+def test_solve_implied_correlation_unknown_session_returns_tool_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "solve_implied_correlation",
+        {
+            "session_id": "does-not-exist",
+            "market_premium_bp": 60.0,
+            "strike_pct": 0.0,
+            "expiry": "5Y",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "UNKNOWN_SESSION"
+
+
+@pytest.mark.slow
+def test_solve_implied_correlation_bad_expiry_is_validation_error(session):
+    registry, _store, session_id = session
+
+    result = registry.dispatch(
+        "solve_implied_correlation",
+        {
+            "session_id": session_id,
+            "market_premium_bp": 60.0,
+            "strike_pct": 0.0,
+            "expiry": "bogus",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"

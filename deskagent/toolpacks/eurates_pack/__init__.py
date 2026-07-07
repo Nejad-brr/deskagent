@@ -1,6 +1,12 @@
 """The eurates toolpack: the only place in deskagent allowed to import eurates."""
 
 from deskagent.registry.registry import ToolRegistry
+from deskagent.toolpacks.eurates_pack.cms import (
+    ComputeCmsForward,
+    PriceCmsSpreadOption,
+    PriceSteepenerCoupon,
+    SolveImpliedCorrelation,
+)
 from deskagent.toolpacks.eurates_pack.curves import (
     CreateMarketSession,
     DescribeSession,
@@ -17,10 +23,12 @@ def register_eurates_tools(
     """Register every implemented eurates_pack tool onto `registry`.
 
     Ticket T2 wired create_market_session and describe_session; Ticket T3
-    adds get_zero_rates, get_forward_swap_rate, and get_smile. Later
-    tickets add more tools to this same function as they land. All tools
-    share one SessionStore — pass one in explicitly (e.g. in tests, to
-    assert on its build_count) or let this create a fresh one.
+    added get_zero_rates, get_forward_swap_rate, and get_smile; Ticket T4
+    adds the CMS tools (compute_cms_forward, price_cms_spread_option,
+    price_steepener_coupon, solve_implied_correlation). Later tickets add
+    more tools to this same function as they land. All tools share one
+    SessionStore — pass one in explicitly (e.g. in tests, to assert on its
+    build_count) or let this create a fresh one.
     """
     store = store if store is not None else SessionStore()
     registry.register(CreateMarketSession(store))
@@ -28,4 +36,8 @@ def register_eurates_tools(
     registry.register(GetZeroRates(store))
     registry.register(GetForwardSwapRate(store))
     registry.register(GetSmile(store))
+    registry.register(ComputeCmsForward(store))
+    registry.register(PriceCmsSpreadOption(store))
+    registry.register(PriceSteepenerCoupon(store))
+    registry.register(SolveImpliedCorrelation(store))
     return store

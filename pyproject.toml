@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "deskagent"
+version = "0.1.0"
+description = "LLM agent orchestrating the eurates rates-desk pricing library through typed tools."
+requires-python = ">=3.11"
+dependencies = [
+    "anthropic",
+    "pydantic>=2",
+    "typer",
+    "rich",
+    "eurates @ git+https://github.com/Nejad-brr/eurates.git",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ruff",
+]
+
+[tool.setuptools.packages.find]
+include = ["deskagent*"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.pytest.ini_options]
+markers = [
+    "slow: calibrates real curves/cube (~0.5s); kept in the default suite",
+]

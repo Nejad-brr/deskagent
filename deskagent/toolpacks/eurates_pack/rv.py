@@ -1,0 +1,307 @@
+"""Tools 12-13 (Ticket T6): compute_carry_rolldown, analyze_rv_curve.
+
+This module, curves.py, vol.py, cms.py, scenario.py, risk.py, and session.py
+are the only places allowed to import eurates directly (CLAUDE.md repo map).
+"""
+
+import time
+from datetime import date
+from typing import Annotated, Literal
+
+from eurates.conventions.schedule import add_tenor
+from eurates.rv.carry import carry_rolldown
+from eurates.rv.nss import fit_nss
+from pydantic import BaseModel, ConfigDict, Field
+
+from deskagent.registry.base import Tool, ToolError
+from deskagent.toolpacks.eurates_pack.session import SessionHandles, SessionStore, ToolMeta
+from deskagent.toolpacks.eurates_pack.vol import _tenor_to_years
+
+
+def _shortest_tenor(quotes: dict) -> str:
+    return min(quotes, key=_tenor_to_years)
+
+
+def _funding_rate(
+    handles: SessionHandles, curve: Literal["estr", "euribor6m"], val_date: date
+) -> float:
+    """Financing rate for carry: the SAME curve's own shortest calibration pillar.
+
+    Not a tool input -- BLUEPRINT.md §4.3 / Ticket T6 fixes
+    compute_carry_rolldown's inputs to session_id, curve, maturity,
+    horizon_months, so this is the one assumption the tool makes on the
+    agent's behalf (e.g. curve='estr' funds at the '1W' OIS quote,
+    curve='euribor6m' funds at the '6M' deposit quote). State it as a
+    caveat when precision on the funding leg matters.
+    """
+    if curve == "estr":
+        tenor = _shortest_tenor(handles.ois_quotes)
+        curve_obj = handles.estr_curve
+    else:
+        tenor = _shortest_tenor({**handles.depo_quotes, **handles.irs_quotes})
+        curve_obj = handles.euribor_curve
+    return curve_obj.zero_rate(add_tenor(val_date, tenor))
+
+
+class ComputeCarryRolldown(Tool):
+    """Carry and roll-down of a point on the ESTR or Euribor 6M zero curve.
+
+    Wraps `eurates.rv.carry.carry_rolldown`: assumes the curve does not move
+    over `horizon_months` and decomposes the resulting log-return into carry
+    (yield pick-up over the financing rate) and roll-down (price gain from
+    sliding down the curve as maturity shortens over the horizon). The
+    financing rate is the SAME curve's own shortest calibration pillar (e.g.
+    the '1W' OIS quote for curve='estr') -- not a separate tool input; see
+    `_funding_rate`'s docstring. All outputs are annualized (per annum), in
+    bp -- see `eurates.rv.carry`'s module docstring for the full
+    carry/roll-down decomposition.
+
+    When to use: to answer "is holding the 10Y point worth it" / "what's the
+    roll-down of the 10Y" questions.
+    When NOT to use: don't use this for a relative-value comparison against
+    a smoothed curve (use analyze_rv_curve mode='nss_fit') or for a
+    butterfly (mode='pca_butterfly', not available in v1 -- see that tool's
+    docstring).
+
+    Example:
+        run(Input(session_id="base-a1b2c3d4", curve="estr", maturity="10Y",
+                  horizon_months=3))
+        # -> Output(session_id="base-a1b2c3d4", curve="estr", maturity="10Y",
+        #           horizon_months=3, carry_bp=18.2, rolldown_bp=6.4,
+        #           total_bp=24.6, meta=ToolMeta(compute_ms=...))
+    """
+
+    name = "compute_carry_rolldown"
+    description = (
+        "Annualized carry and roll-down (bp per annum), assuming the curve does not move over "
+        "horizon_months, of a point on the ESTR or Euribor 6M zero curve. The financing rate "
+        "is the same curve's own shortest calibration pillar. Returns "
+        "ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or code='VALIDATION' for "
+        "an unparseable maturity or a horizon_months not strictly between 0 and the maturity."
+    )
+
+    class Input(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        curve: Literal["estr", "euribor6m"]
+        maturity: str
+        horizon_months: int = 3
+
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        curve: Literal["estr", "euribor6m"]
+        maturity: str
+        horizon_months: int
+        carry_bp: float
+        rolldown_bp: float
+        total_bp: float
+        meta: ToolMeta
+
+    def __init__(self, store: SessionStore):
+        self._store = store
+
+    def run(self, input: "ComputeCarryRolldown.Input"):
+        start = time.perf_counter()
+
+        session = self._store.get(input.session_id)
+        if session is None:
+            known = ", ".join(self._store.session_ids()) or "<no sessions created yet>"
+            return ToolError(
+                code="UNKNOWN_SESSION",
+                message=f"no session with id {input.session_id!r}",
+                hint=f"existing sessions: {known}. Call create_market_session first.",
+            )
+
+        handles = self._store.get_handles(input.session_id)
+        curve_obj = handles.estr_curve if input.curve == "estr" else handles.euribor_curve
+
+        try:
+            maturity_years = _tenor_to_years(input.maturity)
+        except ValueError as exc:
+            return ToolError(
+                code="VALIDATION",
+                message=f"invalid maturity {input.maturity!r}: {exc}",
+                hint="maturity must look like '5Y', '18M', '10Y'",
+            )
+
+        horizon_years = input.horizon_months / 12.0
+        funding_rate = _funding_rate(handles, input.curve, session.valuation_date)
+
+        try:
+            result = carry_rolldown(
+                curve_obj.zero_rate, maturity_years, horizon_years, funding_rate
+            )
+        except ValueError as exc:
+            return ToolError(
+                code="VALIDATION",
+                message=f"invalid horizon/maturity combination: {exc}",
+                hint="horizon_months must be strictly between 0 and the maturity, in months",
+            )
+
+        return ComputeCarryRolldown.Output(
+            session_id=input.session_id,
+            curve=input.curve,
+            maturity=input.maturity,
+            horizon_months=input.horizon_months,
+            carry_bp=result["carry_pa_bp"],
+            rolldown_bp=result["rolldown_pa_bp"],
+            total_bp=result["total_pa_bp"],
+            meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
+        )
+
+
+class NssFitParams(BaseModel):
+    """analyze_rv_curve params for mode='nss_fit': fit the whole named curve."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["nss_fit"] = "nss_fit"
+    curve: Literal["estr", "euribor6m"]
+
+
+class PcaButterflyParams(BaseModel):
+    """analyze_rv_curve params for mode='pca_butterfly' -- accepted but NOT_IMPLEMENTED in v1."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["pca_butterfly"] = "pca_butterfly"
+    body_tenor: str
+    wing_tenors: list[str] = Field(min_length=2, max_length=2)
+
+
+RvCurveParams = Annotated[NssFitParams | PcaButterflyParams, Field(discriminator="mode")]
+
+
+def _curve_pillar_tenors(handles: SessionHandles, curve: Literal["estr", "euribor6m"]) -> list[str]:
+    """The curve's own calibration-instrument tenors, ascending -- the NSS fit's x-axis."""
+    tenors = (
+        list(handles.ois_quotes)
+        if curve == "estr"
+        else list(handles.depo_quotes) + list(handles.irs_quotes)
+    )
+    return sorted(tenors, key=_tenor_to_years)
+
+
+class AnalyzeRvCurve(Tool):
+    """Relative-value read of a curve: NSS smoother fit, cheap/rich residuals by pillar.
+
+    mode='nss_fit' fits a Nelson-Siegel-Svensson curve
+    (`eurates.rv.nss.fit_nss`) to the requested curve's own calibration
+    pillars' zero rates, and returns the residual (market - fit) at each
+    pillar, in bp: a POSITIVE residual means the market zero rate sits ABOVE
+    the smooth NSS fit at that tenor -- i.e. that pillar is CHEAP (it offers
+    more yield than the fair/smooth curve implies). This sign convention
+    matches `eurates.rv.nss.NSSFit.residuals_bp` exactly (see its module
+    docstring: "market - model").
+
+    mode='pca_butterfly' is NOT AVAILABLE in v1: `eurates.rv.pca.pca` needs
+    a (n_obs, n_tenors) matrix of HISTORICAL daily curve CHANGES to estimate
+    level/slope/curvature factors, and the synthetic market this session is
+    built from is a single snapshot with no history to differentiate.
+    Calling with this mode returns ToolError(code='NOT_IMPLEMENTED') with a
+    hint pointing at what would be needed (a synthetic history generator,
+    e.g. `eurates.data.synthetic.generate_rate_history`, applied to a curve
+    rather than the sovereign-yield fixture it targets today).
+
+    When to use: mode='nss_fit' whenever a query asks which point(s) on a
+    curve look cheap or rich relative to a smooth fit.
+    When NOT to use: don't use mode='pca_butterfly' yet (see above); don't
+    use this for carry/roll-down (use compute_carry_rolldown).
+
+    Example:
+        run(Input(session_id="base-a1b2c3d4", params={"mode": "nss_fit", "curve": "estr"}))
+        # -> Output(session_id="base-a1b2c3d4", curve="estr",
+        #           points=[NssPoint(tenor="1W", market_zero_pct=1.90,
+        #                             nss_zero_pct=1.92, residual_bp=-2.1), ...],
+        #           rmse_bp=0.8, meta=ToolMeta(compute_ms=...))
+    """
+
+    name = "analyze_rv_curve"
+    description = (
+        "Relative-value read of the ESTR or Euribor 6M curve. mode='nss_fit' fits a "
+        "Nelson-Siegel-Svensson smoother to the curve's own pillar zero rates and returns the "
+        "per-pillar residual in bp (positive = market above the smooth fit = cheap). "
+        "mode='pca_butterfly' returns ToolError(code='NOT_IMPLEMENTED') in v1 -- it needs a "
+        "historical panel of curve changes the synthetic single-snapshot market doesn't have. "
+        "Returns ToolError(code='UNKNOWN_SESSION') for an unknown session_id."
+    )
+
+    class Input(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        params: RvCurveParams
+
+    class NssPoint(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        tenor: str
+        market_zero_pct: float
+        nss_zero_pct: float
+        residual_bp: float
+
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        curve: Literal["estr", "euribor6m"]
+        points: list["AnalyzeRvCurve.NssPoint"]
+        rmse_bp: float
+        meta: ToolMeta
+
+    def __init__(self, store: SessionStore):
+        self._store = store
+
+    def run(self, input: "AnalyzeRvCurve.Input"):
+        start = time.perf_counter()
+
+        session = self._store.get(input.session_id)
+        if session is None:
+            known = ", ".join(self._store.session_ids()) or "<no sessions created yet>"
+            return ToolError(
+                code="UNKNOWN_SESSION",
+                message=f"no session with id {input.session_id!r}",
+                hint=f"existing sessions: {known}. Call create_market_session first.",
+            )
+
+        if isinstance(input.params, PcaButterflyParams):
+            return ToolError(
+                code="NOT_IMPLEMENTED",
+                message="mode='pca_butterfly' needs a historical panel of curve changes",
+                hint=(
+                    "not available in v1: the synthetic market is a single snapshot with no "
+                    "day-over-day history to run PCA on; use mode='nss_fit' for a relative-value "
+                    "read of this session instead"
+                ),
+            )
+
+        handles = self._store.get_handles(input.session_id)
+        curve = input.params.curve
+        curve_obj = handles.estr_curve if curve == "estr" else handles.euribor_curve
+        tenors = _curve_pillar_tenors(handles, curve)
+
+        maturities = [_tenor_to_years(t) for t in tenors]
+        yields_dec = [curve_obj.zero_rate(add_tenor(session.valuation_date, t)) for t in tenors]
+
+        fit = fit_nss(maturities, yields_dec)
+
+        points = [
+            AnalyzeRvCurve.NssPoint(
+                tenor=tenor,
+                market_zero_pct=y * 100,
+                nss_zero_pct=float(fit.params(t)) * 100,
+                residual_bp=float(res),
+            )
+            for tenor, t, y, res in zip(tenors, maturities, yields_dec, fit.residuals_bp)
+        ]
+
+        return AnalyzeRvCurve.Output(
+            session_id=input.session_id,
+            curve=curve,
+            points=points,
+            rmse_bp=fit.rmse_bp,
+            meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
+        )

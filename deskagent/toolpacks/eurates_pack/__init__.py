@@ -13,6 +13,8 @@ from deskagent.toolpacks.eurates_pack.curves import (
     GetForwardSwapRate,
     GetZeroRates,
 )
+from deskagent.toolpacks.eurates_pack.risk import ComputeKeyRateDV01
+from deskagent.toolpacks.eurates_pack.rv import AnalyzeRvCurve, ComputeCarryRolldown
 from deskagent.toolpacks.eurates_pack.scenario import RunCurveScenario
 from deskagent.toolpacks.eurates_pack.session import SessionStore
 from deskagent.toolpacks.eurates_pack.vol import GetSmile
@@ -26,11 +28,12 @@ def register_eurates_tools(
     Ticket T2 wired create_market_session and describe_session; Ticket T3
     added get_zero_rates, get_forward_swap_rate, and get_smile; Ticket T4
     added the CMS tools (compute_cms_forward, price_cms_spread_option,
-    price_steepener_coupon, solve_implied_correlation); Ticket T5 adds the
-    scenario engine (run_curve_scenario). Later tickets add more tools to
-    this same function as they land. All tools share one SessionStore —
-    pass one in explicitly (e.g. in tests, to assert on its build_count) or
-    let this create a fresh one.
+    price_steepener_coupon, solve_implied_correlation); Ticket T5 added the
+    scenario engine (run_curve_scenario); Ticket T6 adds the risk/RV tools
+    (compute_key_rate_dv01, compute_carry_rolldown, analyze_rv_curve) --
+    every tool of the v1 registry now exists. All tools share one
+    SessionStore — pass one in explicitly (e.g. in tests, to assert on its
+    build_count) or let this create a fresh one.
     """
     store = store if store is not None else SessionStore()
     registry.register(CreateMarketSession(store))
@@ -43,4 +46,7 @@ def register_eurates_tools(
     registry.register(PriceSteepenerCoupon(store))
     registry.register(SolveImpliedCorrelation(store))
     registry.register(RunCurveScenario(store))
+    registry.register(ComputeKeyRateDV01(store))
+    registry.register(ComputeCarryRolldown(store))
+    registry.register(AnalyzeRvCurve(store))
     return store

@@ -415,6 +415,8 @@ last-checked date (prices change; verify at https://docs.claude.com before demoi
    domain-agnostic claim.
 3. Disk-cached sessions; QuantLib cross-checks as an eval grader; a "compare two structures"
    composite tool.
+4. `pca_butterfly` needs a synthetic curve-history generator (panel of curve changes over
+   time, analogous to `generate_rate_history`) -- deferred, not required for v1 evals.
 
 ---
 

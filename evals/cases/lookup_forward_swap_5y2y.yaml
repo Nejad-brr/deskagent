@@ -1,0 +1,12 @@
+id: lookup_forward_swap_5y2y
+tags: [lookup]
+query: "If I wanted to lock in a 2-year swap starting in five years' time, what forward rate would that be today?"
+ground_truth:
+  numeric:
+    - label_match: "2y.*forward|forward.*2y"
+      expected: {source: fixture, key: fwd_swap_5y2y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, get_forward_swap_rate]
+    must_call_counts: {get_forward_swap_rate: 1}
+    must_not_call: []

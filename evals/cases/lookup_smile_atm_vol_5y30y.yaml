@@ -1,0 +1,12 @@
+id: lookup_smile_atm_vol_5y30y
+tags: [lookup]
+query: "What's the ATM normal volatility quoted on the 5-into-30 swaption node right now?"
+ground_truth:
+  numeric:
+    - label_match: "atm.*vol|normal vol"
+      expected: {source: fixture, key: smile_5y30y_atm_normal_vol_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, get_smile]
+    must_call_counts: {get_smile: 1}
+    must_not_call: []

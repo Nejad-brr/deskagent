@@ -1,0 +1,13 @@
+id: pricing_implied_correlation_roundtrip
+tags: [pricing]
+query: "A 5-year CMS 30Y-2Y spread caplet struck at 0% is being quoted at 93.3bp undiscounted -- what correlation does that price imply?"
+ground_truth:
+  numeric:
+    - label_match: "correlation|rho"
+      expected: {source: fixture, key: implied_rho_5y_strike0_from_premium_ref}
+      unit: ratio
+      tolerance_abs: 0.01
+  trajectory:
+    must_call: [create_market_session, solve_implied_correlation]
+    must_call_counts: {solve_implied_correlation: 1}
+    must_not_call: []

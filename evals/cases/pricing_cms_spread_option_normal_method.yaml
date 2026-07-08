@@ -1,0 +1,12 @@
+id: pricing_cms_spread_option_normal_method
+tags: [pricing]
+query: "Using the desk's quick bivariate-normal shortcut (not the full copula), price a 5-year CMS 30Y-2Y spread caplet struck at zero, assuming a 0.6 correlation between the two legs."
+ground_truth:
+  numeric:
+    - label_match: "premium|caplet"
+      expected: {source: fixture, key: spread_option_5y_strike0_rho60_normal_premium_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, price_cms_spread_option]
+    must_call_counts: {price_cms_spread_option: 1}
+    must_not_call: []

@@ -1,0 +1,12 @@
+id: pricing_steepener_reference_demo
+tags: [pricing, core]
+query: "Price the 5Y CMS 30Y-2Y steepener, rho 0.75"
+ground_truth:
+  numeric:
+    - label_match: "coupon"
+      expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, price_steepener_coupon]
+    must_call_counts: {price_steepener_coupon: 1}
+    must_not_call: []

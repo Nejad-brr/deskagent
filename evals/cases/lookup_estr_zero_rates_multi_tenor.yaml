@@ -1,0 +1,21 @@
+id: lookup_estr_zero_rates_multi_tenor
+tags: [lookup, core]
+query: "Pull the ESTR zero-coupon rates at 2Y, 5Y, 10Y and 30Y so I can eyeball the curve shape."
+ground_truth:
+  numeric:
+    - label_match: "estr.*2y|2y.*estr"
+      expected: {source: fixture, key: estr_zero_2y_pct}
+      unit: pct
+    - label_match: "estr.*5y|5y.*estr"
+      expected: {source: fixture, key: estr_zero_5y_pct}
+      unit: pct
+    - label_match: "estr.*10y|10y.*estr"
+      expected: {source: fixture, key: estr_zero_10y_pct}
+      unit: pct
+    - label_match: "estr.*30y|30y.*estr"
+      expected: {source: fixture, key: estr_zero_30y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, get_zero_rates]
+    must_call_counts: {get_zero_rates: 1}
+    must_not_call: []

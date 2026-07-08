@@ -1,0 +1,179 @@
+"""Eval case schema and YAML loader (BLUEPRINT.md §6.1, Ticket T9).
+
+An eval case (`evals/cases/*.yaml`) pairs a natural-language `query` with a
+`ground_truth` block the deterministic graders (`evals/graders/`) check the
+agent's `DeskNote` against: `numeric` claims (matched against
+`evals/fixtures/values.json`), a `trajectory` shape (which tools must/must
+not be called, how many times), and an optional `qualitative` rubric.
+
+`qualitative` is parsed and validated here so cases can carry it forward
+without a schema migration, but per Ticket T9's scope (D3) it is NOT graded
+until the LLM-rubric grader lands in T10.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+CASES_DIR = Path(__file__).resolve().parent / "cases"
+
+#: D2: default absolute tolerance by unit. Only "pct" and "bp" have a
+#: blueprint-mandated default -- a NumericCheck on "ratio" or "eur" must set
+#: `tolerance_abs` explicitly (see NumericCheck's validator below).
+DEFAULT_TOLERANCE_ABS: dict[str, float] = {"pct": 0.02, "bp": 1.0}
+
+
+class NumericExpected(BaseModel):
+    """Where a NumericCheck's ground-truth value comes from.
+
+    `source` is a closed set of one today ("fixture", i.e.
+    `evals/fixtures/values.json`) but kept as an explicit literal rather than
+    hard-coding "fixture" throughout the grader, in case a second source
+    (e.g. "prior_run") is ever added.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["fixture"]
+    key: str
+
+
+class NumericCheck(BaseModel):
+    """One `ground_truth.numeric` entry: a claim the note must make, within tolerance.
+
+    `label_match` is a regex (matched case-insensitively against
+    `NumberedClaim.label` by evals/graders/numeric.py) -- not a literal
+    string, so cases can tolerate label rephrasing across model runs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    label_match: str
+    expected: NumericExpected
+    unit: Literal["pct", "bp", "ratio", "eur"]
+    tolerance_abs: float | None = None
+
+    @model_validator(mode="after")
+    def _label_match_must_compile(self) -> "NumericCheck":
+        try:
+            re.compile(self.label_match, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(
+                f"label_match {self.label_match!r} is not a valid regex: {exc}"
+            ) from exc
+        return self
+
+    @model_validator(mode="after")
+    def _tolerance_required_when_no_default(self) -> "NumericCheck":
+        if self.tolerance_abs is None and self.unit not in DEFAULT_TOLERANCE_ABS:
+            raise ValueError(
+                f"unit={self.unit!r} has no BLUEPRINT.md §6.1/D2 default tolerance "
+                f"(only {sorted(DEFAULT_TOLERANCE_ABS)} do) -- set tolerance_abs "
+                "explicitly on this numeric check"
+            )
+        return self
+
+    def resolved_tolerance_abs(self) -> float:
+        """The tolerance to grade with: an explicit override, else D2's per-unit default."""
+        if self.tolerance_abs is not None:
+            return self.tolerance_abs
+        return DEFAULT_TOLERANCE_ABS[self.unit]
+
+
+class TrajectoryCheck(BaseModel):
+    """One `ground_truth.trajectory` block: shape constraints on `DeskNote.tool_trajectory`.
+
+    `must_call`: every tool name here must appear at least once.
+    `must_call_counts`: exact call counts for named tools (checked in addition
+    to, not instead of, `must_call`).
+    `must_not_call`: none of these tool names may appear at all.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    must_call: list[str] = Field(default_factory=list)
+    must_call_counts: dict[str, int] = Field(default_factory=dict)
+    must_not_call: list[str] = Field(default_factory=list)
+
+
+class QualitativeCheck(BaseModel):
+    """A narrative-quality rubric. Parsed in T9, graded starting T10 (D3)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rubric: str
+    min_score: int
+
+
+class GroundTruth(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    numeric: list[NumericCheck] = Field(default_factory=list)
+    trajectory: TrajectoryCheck = Field(default_factory=TrajectoryCheck)
+    qualitative: QualitativeCheck | None = None
+
+
+class EvalCase(BaseModel):
+    """One `evals/cases/*.yaml` file, fully validated."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    tags: list[str]
+    query: str
+    ground_truth: GroundTruth
+
+
+def load_case(path: Path) -> EvalCase:
+    """Parse and validate one case YAML file into an EvalCase."""
+    data = yaml.safe_load(path.read_text())
+    return EvalCase.model_validate(data)
+
+
+def load_cases(
+    cases_dir: Path | None = None,
+    *,
+    tags: list[str] | None = None,
+    ids: list[str] | None = None,
+) -> list[EvalCase]:
+    """Load every `*.yaml` case under `cases_dir` (default `evals/cases/`), then filter.
+
+    `ids`, when given, takes priority over `tags` and selects exactly those
+    case ids (in the order given), regardless of their tags -- this is the
+    "run these specific cases" mode. `ids` referencing an id that doesn't
+    exist raises `ValueError` rather than silently returning fewer cases
+    than requested (a typo in `--cases` should fail loudly).
+
+    `tags`, when given (and `ids` is None), keeps a case if it has at least
+    one tag in common with `tags`.
+
+    With neither, every case is returned. Raises `ValueError` if two case
+    files declare the same `id` (case ids double as trace/report keys, so
+    they must be unique across the whole directory).
+    """
+    cases_dir = cases_dir if cases_dir is not None else CASES_DIR
+    all_cases = [load_case(p) for p in sorted(cases_dir.glob("*.yaml"))]
+
+    seen: dict[str, Path] = {}
+    for case, path in zip(all_cases, sorted(cases_dir.glob("*.yaml")), strict=True):
+        if case.id in seen:
+            raise ValueError(f"duplicate case id {case.id!r}: {seen[case.id]} and {path}")
+        seen[case.id] = path
+
+    if ids is not None:
+        by_id = {c.id: c for c in all_cases}
+        missing = [i for i in ids if i not in by_id]
+        if missing:
+            raise ValueError(f"requested case id(s) not found: {missing}")
+        return [by_id[i] for i in ids]
+
+    if tags is not None:
+        tag_set = set(tags)
+        return [c for c in all_cases if tag_set & set(c.tags)]
+
+    return all_cases

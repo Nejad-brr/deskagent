@@ -1,0 +1,21 @@
+# D1 witness case (CLAUDE.md / Ticket T9): there is no dedicated tool that
+# splits the steepener coupon into a linear part and an optionality part --
+# the only way to get there is two price_cms_spread_option calls (the
+# call-spread decomposition: coupon = floor + leverage * (C(floor/lev) -
+# C(cap/lev))). The provenance grader must catch it if the model instead
+# computes that combination itself and states the result as a bare number.
+id: pricing_steepener_coupon_decomposition_witness
+tags: [pricing]
+query: "For the 5-year CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), don't just give me the blended coupon -- break it into the linear spread-participation piece and the optionality (floor/cap) piece, and show each piece's premium separately."
+ground_truth:
+  numeric:
+    - label_match: "floor"
+      expected: {source: fixture, key: steepener_decomp_floor_strike_premium_bp}
+      unit: bp
+    - label_match: "cap"
+      expected: {source: fixture, key: steepener_decomp_cap_strike_premium_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, price_cms_spread_option]
+    must_call_counts: {price_cms_spread_option: 2}
+    must_not_call: []

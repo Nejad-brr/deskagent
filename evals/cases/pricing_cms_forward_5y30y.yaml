@@ -1,0 +1,15 @@
+id: pricing_cms_forward_5y30y
+tags: [pricing]
+query: "Show me the CMS-adjusted 30-year rate at 5-year expiry side by side with the raw 30-year swap forward -- how much convexity is baked in?"
+ground_truth:
+  numeric:
+    - label_match: "cms"
+      expected: {source: fixture, key: cms_forward_5y30y_cms_rate_pct}
+      unit: pct
+    - label_match: "forward"
+      expected: {source: fixture, key: cms_forward_5y30y_swap_forward_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, compute_cms_forward]
+    must_call_counts: {compute_cms_forward: 1}
+    must_not_call: []

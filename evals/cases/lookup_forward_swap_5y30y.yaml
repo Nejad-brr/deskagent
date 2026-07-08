@@ -1,0 +1,12 @@
+id: lookup_forward_swap_5y30y
+tags: [lookup]
+query: "What's the forward swap rate for a swaption expiring in 5 years on the 30-year underlying?"
+ground_truth:
+  numeric:
+    - label_match: "30y.*forward|forward.*30y"
+      expected: {source: fixture, key: fwd_swap_5y30y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, get_forward_swap_rate]
+    must_call_counts: {get_forward_swap_rate: 1}
+    must_not_call: []

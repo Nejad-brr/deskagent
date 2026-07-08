@@ -1,0 +1,12 @@
+id: lookup_euribor6m_zero_rate_10y
+tags: [lookup]
+query: "Where's the Euribor 6M curve sitting at the 10-year point?"
+ground_truth:
+  numeric:
+    - label_match: "euribor.*10y|10y.*euribor"
+      expected: {source: fixture, key: euribor6m_zero_10y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, get_zero_rates]
+    must_call_counts: {get_zero_rates: 1}
+    must_not_call: []

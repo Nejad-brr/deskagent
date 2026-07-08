@@ -1,0 +1,371 @@
+"""Offline unit tests for deskagent.core.loop (CLAUDE.md rule 3: no live API calls here).
+
+The one exception is test_live_steepener_query_end_to_end, marked
+@pytest.mark.live and additionally gated behind RUN_LIVE=1 via skipif -- it
+makes a real Anthropic API call and never runs as part of a bare `pytest -q`.
+"""
+
+import json
+import os
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import anthropic
+import httpx
+import pytest
+from pydantic import BaseModel, ConfigDict
+
+from deskagent.core.budget import Budget
+from deskagent.core.llm import LLMClient
+from deskagent.core.loop import run
+from deskagent.registry.base import Tool, ToolError
+from deskagent.registry.registry import ToolRegistry
+
+VALID_NOTE_JSON = json.dumps(
+    {
+        "title": "5Y EUR swap rate",
+        "thesis": "The 5Y EUR swap rate is 2.50%.",
+        "key_numbers": [
+            {"label": "5Y swap rate", "value": 2.5, "unit": "pct", "source_tool_call": "call_1"}
+        ],
+        "analysis": "Looked up the 5Y tenor via lookup_rate.",
+        "assumptions": [],
+        "caveats": [],
+        "tool_trajectory": [],
+    }
+)
+
+
+# --- test-only tools -------------------------------------------------------
+
+
+class _LookupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenor: str
+
+
+class _LookupOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenor: str
+    rate_pct: float
+
+
+class LookupRateTool(Tool):
+    """Test-only tool: looks up a fake rate for a tenor and records every call."""
+
+    name = "lookup_rate"
+    description = "Test-only tool: look up a fake rate for a tenor."
+    Input = _LookupInput
+    Output = _LookupOutput
+
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    def run(self, input: "_LookupInput") -> "_LookupOutput":
+        self.calls.append({"tenor": input.tenor})
+        return _LookupOutput(tenor=input.tenor, rate_pct=2.5)
+
+
+class FailingTool(Tool):
+    """Test-only tool: always returns a ToolError instead of an Output."""
+
+    name = "always_fails"
+    description = "Test-only tool: always returns a ToolError."
+    Input = _LookupInput
+    Output = _LookupOutput
+
+    def run(self, input: "_LookupInput") -> ToolError:
+        return ToolError(
+            code="ALWAYS_FAILS", message="this tool always fails", hint="don't call it"
+        )
+
+
+# --- fake Messages API response helpers -------------------------------------
+
+
+def _usage(output_tokens=10, input_tokens=10):
+    return SimpleNamespace(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+    )
+
+
+def _text_block(text: str):
+    return SimpleNamespace(type="text", text=text)
+
+
+def _tool_use_block(id_: str, name: str, input_: dict):
+    return SimpleNamespace(type="tool_use", id=id_, name=name, input=input_)
+
+
+def _message(content, stop_reason="end_turn"):
+    return SimpleNamespace(content=content, stop_reason=stop_reason, usage=_usage())
+
+
+# --- 1. simple end_turn: valid DeskNote parses correctly --------------------
+
+
+def test_simple_end_turn_parses_valid_desk_note():
+    client = MagicMock()
+    client.messages.create.return_value = _message([_text_block(VALID_NOTE_JSON)])
+    llm_client = LLMClient(client=client)
+    registry = ToolRegistry()
+
+    result = run(
+        "What is the 5Y swap rate?", None, Budget(), registry=registry, llm_client=llm_client
+    )
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert result.note.title == "5Y EUR swap rate"
+    assert result.note.tool_trajectory == []
+    assert client.messages.create.call_count == 1
+
+
+# --- 2. tool_use then end_turn: dispatch called correctly, tool_result well formed ---
+
+
+def test_tool_use_then_end_turn_dispatches_and_forms_tool_result():
+    tool = LookupRateTool()
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message(
+            [_tool_use_block("toolu_1", "lookup_rate", {"tenor": "5Y"})], stop_reason="tool_use"
+        ),
+        _message([_text_block(VALID_NOTE_JSON)]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("5Y rate?", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert tool.calls == [{"tenor": "5Y"}]
+    assert result.note.tool_trajectory == ["lookup_rate"]
+
+    second_call_messages = client.messages.create.call_args_list[1].kwargs["messages"]
+    tool_result_message = second_call_messages[-1]
+    assert tool_result_message["role"] == "user"
+    tool_result = tool_result_message["content"][0]
+    assert tool_result["type"] == "tool_result"
+    assert tool_result["tool_use_id"] == "toolu_1"
+    assert tool_result["is_error"] is False
+    assert json.loads(tool_result["content"]) == {"tenor": "5Y", "rate_pct": 2.5}
+
+
+# --- 3. multiple tool_use blocks in one turn: all dispatched in order -------
+
+
+def test_multiple_tool_use_blocks_dispatched_in_order():
+    tool = LookupRateTool()
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message(
+            [
+                _tool_use_block("toolu_1", "lookup_rate", {"tenor": "2Y"}),
+                _tool_use_block("toolu_2", "lookup_rate", {"tenor": "5Y"}),
+                _tool_use_block("toolu_3", "lookup_rate", {"tenor": "10Y"}),
+            ],
+            stop_reason="tool_use",
+        ),
+        _message([_text_block(VALID_NOTE_JSON)]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("give me a few rates", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert tool.calls == [{"tenor": "2Y"}, {"tenor": "5Y"}, {"tenor": "10Y"}]
+    assert result.note.tool_trajectory == ["lookup_rate", "lookup_rate", "lookup_rate"]
+
+    second_call_messages = client.messages.create.call_args_list[1].kwargs["messages"]
+    tool_result_ids = [c["tool_use_id"] for c in second_call_messages[-1]["content"]]
+    assert tool_result_ids == ["toolu_1", "toolu_2", "toolu_3"]
+
+
+# --- 4. ToolError from the registry: encoded as tool_result, never raised ---
+
+
+def test_tool_error_encoded_as_tool_result_not_raised():
+    registry = ToolRegistry()
+    registry.register(FailingTool())
+
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message(
+            [_tool_use_block("toolu_1", "always_fails", {"tenor": "5Y"})], stop_reason="tool_use"
+        ),
+        _message([_text_block(VALID_NOTE_JSON)]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("try the broken tool", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    second_call_messages = client.messages.create.call_args_list[1].kwargs["messages"]
+    tool_result = second_call_messages[-1]["content"][0]
+    assert tool_result["is_error"] is True
+    assert "ALWAYS_FAILS" in tool_result["content"]
+
+
+# --- 5. max_iterations exceeded: clean stop, partial DeskNote with caveat ---
+
+
+def test_max_iterations_exceeded_returns_partial_note_with_caveat():
+    registry = ToolRegistry()
+    registry.register(LookupRateTool())
+
+    client = MagicMock()
+    # Always a tool_use turn -- the loop never reaches end_turn on its own,
+    # so only the budget can stop it.
+    client.messages.create.return_value = _message(
+        [_tool_use_block("toolu_x", "lookup_rate", {"tenor": "5Y"})], stop_reason="tool_use"
+    )
+    llm_client = LLMClient(client=client)
+    budget = Budget(max_iterations=3)
+
+    result = run("loop forever", None, budget, registry=registry, llm_client=llm_client)
+
+    assert result.status == "budget_exceeded"
+    assert result.iterations == 3
+    assert client.messages.create.call_count == 3
+    assert result.note is not None
+    assert any(c.startswith("stopped: reached max_iterations") for c in result.note.caveats)
+
+
+# --- 6. non-JSON final response: one repair attempt, then both outcomes ----
+
+
+def test_invalid_json_final_response_triggers_one_repair_then_succeeds():
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message([_text_block("{not valid json")]),
+        _message([_text_block(VALID_NOTE_JSON)]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("bad json then fixed", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert client.messages.create.call_count == 2
+    repair_call_messages = client.messages.create.call_args_list[1].kwargs["messages"]
+    assert "did not match the schema" in repair_call_messages[-1]["content"]
+
+
+def test_invalid_json_final_response_repair_failure_returns_clean_error():
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message([_text_block("{not valid json")]),
+        _message([_text_block("{still not valid json")]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("bad json twice", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "error"
+    assert result.note is None
+    assert result.error is not None
+    assert client.messages.create.call_count == 2
+
+
+# --- 7. out-of-scope plain text: distinct wrap, no repair attempted --------
+
+
+def test_out_of_scope_plain_text_response_is_wrapped_without_repair():
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.return_value = _message(
+        [_text_block("I'm a EUR rates desk assistant -- ask me about swaps or CMS structures.")]
+    )
+    llm_client = LLMClient(client=client)
+
+    result = run("hello, who are you?", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "out_of_scope"
+    assert result.out_of_scope is not None
+    assert "EUR rates desk" in result.out_of_scope.text
+    assert client.messages.create.call_count == 1
+
+
+# --- 8. retry on simulated 429/5xx: new attempt, then success --------------
+
+
+def test_retry_on_429_then_5xx_then_succeeds(monkeypatch):
+    monkeypatch.setattr("deskagent.core.llm.time.sleep", lambda _seconds: None)
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    rate_limited = anthropic.RateLimitError(
+        "rate limited", response=httpx.Response(status_code=429, request=req), body=None
+    )
+    overloaded = anthropic.APIStatusError(
+        "overloaded", response=httpx.Response(status_code=529, request=req), body=None
+    )
+
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        rate_limited,
+        overloaded,
+        _message([_text_block(VALID_NOTE_JSON)]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("retry me", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert client.messages.create.call_count == 3
+
+
+def test_retries_exhausted_returns_clean_error_not_a_crash(monkeypatch):
+    monkeypatch.setattr("deskagent.core.llm.time.sleep", lambda _seconds: None)
+
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    rate_limited = anthropic.RateLimitError(
+        "rate limited", response=httpx.Response(status_code=429, request=req), body=None
+    )
+
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.side_effect = [rate_limited, rate_limited, rate_limited]
+    llm_client = LLMClient(client=client)
+
+    result = run("never recovers", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "error"
+    assert "rate limited" in result.error.lower()
+    assert client.messages.create.call_count == 3
+
+
+# --- live smoke test (T7 acceptance criterion) ------------------------------
+
+STEEPENER_QUERY = "Price the 5Y CMS 30Y-2Y capped steepener, leverage 4, floor 0%, cap 6%, rho 0.75"
+
+
+@pytest.mark.live
+@pytest.mark.skipif(
+    os.environ.get("RUN_LIVE") != "1",
+    reason="live test makes a real Anthropic API call; set RUN_LIVE=1 to run it",
+)
+def test_live_steepener_query_end_to_end():
+    from deskagent.toolpacks.eurates_pack import register_eurates_tools
+
+    registry = ToolRegistry()
+    register_eurates_tools(registry)
+    llm_client = LLMClient()
+
+    result = run(STEEPENER_QUERY, None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert len(result.note.key_numbers) > 0
+    assert any(claim.source_tool_call for claim in result.note.key_numbers)
+    assert len(result.note.tool_trajectory) > 0

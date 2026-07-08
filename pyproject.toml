@@ -33,4 +33,5 @@ select = ["E", "F", "I"]
 [tool.pytest.ini_options]
 markers = [
     "slow: calibrates real curves/cube (~0.5s); kept in the default suite",
+    "live: makes a real Anthropic API call and costs money; gated behind RUN_LIVE=1",
 ]

@@ -296,6 +296,71 @@ def test_out_of_scope_plain_text_response_is_wrapped_without_repair():
     assert client.messages.create.call_count == 1
 
 
+# --- 7b. DeskNote wrapped in prose + a ```json fence: classified as a note, ---
+# --- not out-of-scope (T7b regression case) ---------------------------------
+
+
+def test_desk_note_wrapped_in_prose_and_json_fence_is_classified_as_note():
+    tool = LookupRateTool()
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    wrapped = f"All numbers in hand. Here is the full desk note:\n\n```json\n{VALID_NOTE_JSON}\n```"
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message(
+            [_tool_use_block("toolu_1", "lookup_rate", {"tenor": "5Y"})], stop_reason="tool_use"
+        ),
+        _message([_text_block(wrapped)]),
+    ]
+    llm_client = LLMClient(client=client)
+
+    result = run("5Y rate?", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert result.note.title == "5Y EUR swap rate"
+    assert result.note.tool_trajectory == ["lookup_rate"]
+    assert client.messages.create.call_count == 2
+
+
+# --- 7c. bare ```json fence (no leading prose) -- still classified as a note ---
+
+
+def test_desk_note_wrapped_in_bare_json_fence_is_classified_as_note():
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.return_value = _message(
+        [_text_block(f"```json\n{VALID_NOTE_JSON}\n```")]
+    )
+    llm_client = LLMClient(client=client)
+
+    result = run("5Y rate?", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert client.messages.create.call_count == 1
+
+
+# --- 7d. stray braces that don't form valid JSON: still out-of-scope, no crash --
+
+
+def test_stray_braces_not_forming_valid_json_is_out_of_scope_no_crash():
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.return_value = _message(
+        [_text_block("The desk convention here is to write the set {1, 2, 3} as a shorthand.")]
+    )
+    llm_client = LLMClient(client=client)
+
+    result = run("what's the convention?", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "out_of_scope"
+    assert result.out_of_scope is not None
+    assert "shorthand" in result.out_of_scope.text
+    assert client.messages.create.call_count == 1
+
+
 # --- 8. retry on simulated 429/5xx: new attempt, then success --------------
 
 

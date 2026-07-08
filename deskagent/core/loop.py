@@ -14,6 +14,7 @@ repository map in CLAUDE.md forbids for everything under core/.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Literal
 
@@ -26,6 +27,8 @@ from deskagent.registry.base import ToolError
 from deskagent.registry.registry import ToolRegistry
 
 DEFAULT_SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "system_v1.md"
+
+_FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
 
 class OutOfScopeResponse(BaseModel):
@@ -214,7 +217,8 @@ def _finalize(
 ) -> RunResult:
     """Handle an `end_turn`: out-of-scope short-circuit, then DeskNote parsing with one repair."""
     stripped = final_text.strip()
-    if not stripped.startswith("{"):
+    json_text = _extract_desk_note_json_text(stripped)
+    if json_text is None:
         return RunResult(
             status="out_of_scope",
             out_of_scope=OutOfScopeResponse(text=stripped),
@@ -222,7 +226,7 @@ def _finalize(
             cost_usd=tracker.cost_usd,
         )
 
-    note, parse_error = _try_parse_desk_note(stripped, tool_trajectory)
+    note, parse_error = _try_parse_desk_note(json_text, tool_trajectory)
     if note is not None:
         return RunResult(
             status="ok", note=note, iterations=tracker.iterations, cost_usd=tracker.cost_usd
@@ -267,6 +271,53 @@ def _finalize(
         iterations=tracker.iterations,
         cost_usd=tracker.cost_usd,
     )
+
+
+def _extract_desk_note_json_text(stripped: str) -> str | None:
+    """Locate the substring of `stripped` most likely to be the DeskNote JSON payload.
+
+    The system prompt asks for bare JSON with no surrounding prose or markdown
+    fences, but the model does not always comply (BLUEPRINT.md §5.2 is a
+    request, not a guarantee -- parsing here must be defensive). Tries, in
+    order:
+
+    1. If `stripped` already looks like raw JSON (starts with "{"), use it
+       as-is -- unvalidated, since a malformed-but-JSON-shaped response
+       (e.g. "{not valid json") should still go through `_try_parse_desk_note`
+       and the repair round-trip, not be misclassified as out-of-scope.
+    2. A ```json ... ``` or ``` ... ``` fenced code block, if its contents
+       parse as JSON.
+    3. The substring between the first "{" and the last "}" in the text, if
+       it parses as JSON.
+
+    Returns None if none of the above yields a JSON-parseable candidate, in
+    which case the response is classified as out-of-scope.
+    """
+    if stripped.startswith("{"):
+        return stripped
+
+    fence_match = _FENCE_RE.search(stripped)
+    if fence_match:
+        candidate = fence_match.group(1).strip()
+        try:
+            json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+        else:
+            return candidate
+
+    first_brace = stripped.find("{")
+    last_brace = stripped.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        candidate = stripped[first_brace : last_brace + 1]
+        try:
+            json.loads(candidate)
+        except json.JSONDecodeError:
+            pass
+        else:
+            return candidate
+
+    return None
 
 
 def _try_parse_desk_note(

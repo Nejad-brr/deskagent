@@ -11,9 +11,11 @@ even if the process is later killed.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel
 
 from deskagent.core.budget import Budget
 from deskagent.registry.base import ToolError
@@ -106,7 +108,7 @@ class Tracer:
             {
                 "name": name,
                 "args": _summarize(args),
-                "result_summary": _summarize(result.model_dump()),
+                "result_summary": _summarize(result.model_dump(mode="json")),
                 "compute_ms": compute_ms,
                 "error": f"{result.code}: {result.message}" if is_error else None,
             },
@@ -127,7 +129,7 @@ class Tracer:
     def _write(self, event_type: str, fields: dict[str, Any]) -> None:
         event = {"type": event_type, "ts": datetime.now(UTC).isoformat(), **fields}
         with self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(event) + "\n")
+            f.write(json.dumps(event, default=_json_safe) + "\n")
 
 
 def _summarize(value: Any) -> Any:
@@ -146,3 +148,20 @@ def _summarize(value: Any) -> Any:
     if isinstance(value, dict):
         return {key: _summarize(item) for key, item in value.items()}
     return value
+
+
+def _json_safe(obj: Any) -> Any:
+    """Fallback for `json.dumps(..., default=...)`: never let a trace write crash.
+
+    Only invoked for values `json.dumps` can't handle natively. Handles the
+    known non-JSON-native types this codebase actually produces (`date`/
+    `datetime`, stray pydantic models that reached `_write` un-dumped) and
+    falls back to `str(obj)` for anything else, so a surprising type in a
+    tool's args/result degrades to a readable string instead of crashing the
+    run (CLAUDE.md rule 6 in spirit: tracing must never take down the loop).
+    """
+    if isinstance(obj, datetime | date):
+        return obj.isoformat()
+    if isinstance(obj, BaseModel):
+        return obj.model_dump(mode="json")
+    return str(obj)

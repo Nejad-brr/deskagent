@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
 from pydantic import BaseModel, ConfigDict
 
 from deskagent.core.budget import Budget
@@ -12,6 +13,8 @@ from deskagent.core.llm import LLMClient
 from deskagent.core.loop import run
 from deskagent.registry.base import Tool, ToolError
 from deskagent.registry.registry import ToolRegistry
+from deskagent.toolpacks.eurates_pack import register_eurates_tools
+from deskagent.toolpacks.eurates_pack.curves import CreateMarketSession
 from deskagent.tracing.tracer import Tracer
 
 VALID_NOTE_JSON = json.dumps(
@@ -138,6 +141,39 @@ def test_tool_call_summarizes_large_args_and_results(tmp_path):
     assert "more chars" in event["args"]["blob"]
     assert len(event["args"]["items"]) <= 9
     assert "more items" in event["args"]["items"][-1]
+
+
+@pytest.mark.slow
+def test_tool_call_with_real_date_field_writes_valid_json(tmp_path):
+    """Regression: a real Output with a `date` field must not crash `_write`.
+
+    Reproduces a real-usage crash: `Tracer.tool_call` used to call
+    `result.model_dump()` (default mode="python"), which leaves `date`
+    fields (e.g. `CreateMarketSession.Output.valuation_date`) as native
+    `datetime.date` objects. `_write` then called plain `json.dumps(event)`
+    with no `default=`, raising `TypeError: Object of type date is not JSON
+    serializable` on the first tool call of any real run. The T8 test plan
+    only exercised `_summarize`/`_write` against test-only tools with no
+    date fields, so no offline test caught this until it hit the CLI.
+    """
+    registry = ToolRegistry()
+    register_eurates_tools(registry)
+    result = registry.dispatch("create_market_session", {"source": "synthetic"})
+    assert isinstance(result, CreateMarketSession.Output)
+
+    trace_path = tmp_path / "run.jsonl"
+    tracer = Tracer(trace_path)
+    tracer.tool_call(
+        name="create_market_session",
+        args={"source": "synthetic"},
+        result=result,
+        compute_ms=1.0,
+    )
+
+    lines = trace_path.read_text().splitlines()
+    assert len(lines) == 1
+    event = json.loads(lines[0])  # raises if the line isn't valid JSON
+    assert event["result_summary"]["valuation_date"] == result.valuation_date.isoformat()
 
 
 # --- 2. all 4 event types present on a full mocked run ----------------------

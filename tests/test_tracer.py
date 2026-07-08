@@ -1,0 +1,230 @@
+"""Offline unit tests for deskagent.tracing.tracer (CLAUDE.md rule 3: no live API calls here)."""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+from pydantic import BaseModel, ConfigDict
+
+from deskagent.core.budget import Budget
+from deskagent.core.llm import LLMClient
+from deskagent.core.loop import run
+from deskagent.registry.base import Tool, ToolError
+from deskagent.registry.registry import ToolRegistry
+from deskagent.tracing.tracer import Tracer
+
+VALID_NOTE_JSON = json.dumps(
+    {
+        "title": "5Y EUR swap rate",
+        "thesis": "The 5Y EUR swap rate is 2.50%.",
+        "key_numbers": [
+            {"label": "5Y swap rate", "value": 2.5, "unit": "pct", "source_tool_call": "call_1"}
+        ],
+        "analysis": "Looked up the 5Y tenor via lookup_rate.",
+        "assumptions": [],
+        "caveats": [],
+        "tool_trajectory": [],
+    }
+)
+
+
+# --- test-only tool + fake Messages API response helpers --------------------
+
+
+class _LookupInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenor: str
+
+
+class _LookupOutput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tenor: str
+    rate_pct: float
+
+
+class LookupRateTool(Tool):
+    """Test-only tool: looks up a fake rate for a tenor."""
+
+    name = "lookup_rate"
+    description = "Test-only tool: look up a fake rate for a tenor."
+    Input = _LookupInput
+    Output = _LookupOutput
+
+    def run(self, input: "_LookupInput") -> "_LookupOutput":
+        return _LookupOutput(tenor=input.tenor, rate_pct=2.5)
+
+
+def _usage(output_tokens=10, input_tokens=10):
+    return SimpleNamespace(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=0,
+    )
+
+
+def _text_block(text: str):
+    return SimpleNamespace(type="text", text=text)
+
+
+def _tool_use_block(id_: str, name: str, input_: dict):
+    return SimpleNamespace(type="tool_use", id=id_, name=name, input=input_)
+
+
+def _message(content, stop_reason="end_turn"):
+    return SimpleNamespace(content=content, stop_reason=stop_reason, usage=_usage())
+
+
+def _read_events(path: Path) -> list[dict]:
+    lines = path.read_text().splitlines()
+    events = [json.loads(line) for line in lines]
+    assert len(events) == len(lines)
+    return events
+
+
+# --- 1. Tracer writes well-formed JSONL, one event per call -----------------
+
+
+def test_tracer_writes_valid_jsonl_events(tmp_path):
+    tracer = Tracer(tmp_path / "run.jsonl")
+    tracer.run_start(
+        query="5Y rate?", prompt_version="system_v1", model="claude-sonnet-4-6", budget=Budget()
+    )
+    tracer.llm_call(
+        input_tokens=100,
+        output_tokens=20,
+        cache_read_tokens=0,
+        cache_creation_tokens=100,
+        cost_usd=0.001,
+        latency_ms=123.4,
+    )
+    tracer.tool_call(
+        name="lookup_rate",
+        args={"tenor": "5Y"},
+        result=_LookupOutput(tenor="5Y", rate_pct=2.5),
+        compute_ms=1.2,
+    )
+    tracer.run_end(status="ok", iterations=1, cost_usd=0.001, duration_ms=200.0)
+
+    events = _read_events(tracer.path)
+    assert [e["type"] for e in events] == ["run_start", "llm_call", "tool_call", "run_end"]
+    for event in events:
+        assert event["ts"]  # ISO8601 timestamp present on every event
+
+
+def test_tool_call_records_tool_error_message(tmp_path):
+    tracer = Tracer(tmp_path / "run.jsonl")
+    tracer.tool_call(
+        name="always_fails",
+        args={"tenor": "5Y"},
+        result=ToolError(code="ALWAYS_FAILS", message="boom", hint="don't call it"),
+        compute_ms=0.5,
+    )
+    event = _read_events(tracer.path)[0]
+    assert event["error"] == "ALWAYS_FAILS: boom"
+
+
+def test_tool_call_summarizes_large_args_and_results(tmp_path):
+    tracer = Tracer(tmp_path / "run.jsonl")
+    tracer.tool_call(
+        name="big_tool",
+        args={"blob": "x" * 500, "items": list(range(20))},
+        result=_LookupOutput(tenor="5Y", rate_pct=2.5),
+        compute_ms=1.0,
+    )
+    event = _read_events(tracer.path)[0]
+    assert len(event["args"]["blob"]) < 500
+    assert "more chars" in event["args"]["blob"]
+    assert len(event["args"]["items"]) <= 9
+    assert "more items" in event["args"]["items"][-1]
+
+
+# --- 2. all 4 event types present on a full mocked run ----------------------
+
+
+def test_full_mocked_run_produces_all_four_event_types(tmp_path):
+    tool = LookupRateTool()
+    registry = ToolRegistry()
+    registry.register(tool)
+
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        _message(
+            [_tool_use_block("toolu_1", "lookup_rate", {"tenor": "5Y"})], stop_reason="tool_use"
+        ),
+        _message([_text_block(VALID_NOTE_JSON)]),
+    ]
+    llm_client = LLMClient(client=client)
+    trace_path = tmp_path / "run.jsonl"
+    tracer = Tracer(trace_path)
+
+    result = run(
+        "5Y rate?", None, Budget(), registry=registry, llm_client=llm_client, tracer=tracer
+    )
+
+    assert result.status == "ok"
+    events = _read_events(trace_path)
+    types = [e["type"] for e in events]
+    assert types[0] == "run_start"
+    assert types[-1] == "run_end"
+    assert types.count("llm_call") == 2
+    assert types.count("tool_call") == 1
+
+    run_start = events[0]
+    assert run_start["query"] == "5Y rate?"
+    assert run_start["prompt_version"] == "system_v1"
+
+    tool_call = next(e for e in events if e["type"] == "tool_call")
+    assert tool_call["name"] == "lookup_rate"
+    assert tool_call["error"] is None
+
+    run_end = events[-1]
+    assert run_end["status"] == "ok"
+    assert run_end["iterations"] == 2
+
+
+def test_budget_exceeded_run_still_writes_run_start_and_run_end(tmp_path):
+    registry = ToolRegistry()
+    registry.register(LookupRateTool())
+
+    client = MagicMock()
+    client.messages.create.return_value = _message(
+        [_tool_use_block("toolu_x", "lookup_rate", {"tenor": "5Y"})], stop_reason="tool_use"
+    )
+    llm_client = LLMClient(client=client)
+    trace_path = tmp_path / "run.jsonl"
+    tracer = Tracer(trace_path)
+    budget = Budget(max_iterations=2)
+
+    result = run(
+        "loop forever", None, budget, registry=registry, llm_client=llm_client, tracer=tracer
+    )
+
+    # Budget exceeded is not a separate RunResult status (see core/loop.py's
+    # RunResult docstring) -- it's status="ok" with a "stopped: ..." caveat,
+    # and run_end's "status" field mirrors that.
+    assert result.status == "ok"
+    assert any(c.startswith("stopped:") for c in result.note.caveats)
+    events = _read_events(trace_path)
+    assert events[0]["type"] == "run_start"
+    assert events[-1]["type"] == "run_end"
+    assert events[-1]["status"] == "ok"
+
+
+# --- 3. run() without a tracer is unaffected (non-regression vs T7) ---------
+
+
+def test_run_without_tracer_is_unaffected(tmp_path):
+    registry = ToolRegistry()
+    client = MagicMock()
+    client.messages.create.return_value = _message([_text_block(VALID_NOTE_JSON)])
+    llm_client = LLMClient(client=client)
+
+    result = run("5Y rate?", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert result.note.title == "5Y EUR swap rate"
+    assert client.messages.create.call_count == 1
+    assert list(tmp_path.iterdir()) == []

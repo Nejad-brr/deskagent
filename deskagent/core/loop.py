@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from pathlib import Path
 from typing import Literal
 
+from anthropic.types import Message
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from deskagent.core.budget import Budget, BudgetExceeded, BudgetTracker
@@ -25,6 +27,7 @@ from deskagent.core.llm import DEFAULT_MODEL, LLMClient, estimate_cost_usd
 from deskagent.core.schema import DeskNote
 from deskagent.registry.base import ToolError
 from deskagent.registry.registry import ToolRegistry
+from deskagent.tracing.tracer import Tracer
 
 DEFAULT_SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "system_v1.md"
 
@@ -50,16 +53,20 @@ class RunResult(BaseModel):
     """Result of one core.loop.run() call. Always returned, never an exception.
 
     Exactly one of `note` / `out_of_scope` / `error` is populated, selected
-    by `status`. `note` is also populated (as a partial note with an
-    explicit caveat) when `status == "budget_exceeded"` -- BLUEPRINT.md §5.1
-    requires a clean stop with a partial answer, not a bare error.
+    by `status`. A budget limit does NOT get its own status: BLUEPRINT.md
+    §3.4 says the loop "aborts gracefully with a partial-answer note" when a
+    budget is hit -- that is a variant of the ok path, not a separate
+    outcome, so `status` stays "ok" and the limit shows up only as a
+    "stopped: <reason>" entry in the note's `caveats` (see
+    `_budget_exceeded_result`).
 
     Attributes:
-        status: "ok" (note parsed successfully), "out_of_scope" (short plain-text
-            answer, no DeskNote attempted), "budget_exceeded" (partial note with
-            a "stopped: <reason>" caveat), or "error" (unrecoverable -- API
-            failure, or DeskNote schema validation failed even after repair).
-        note: the DeskNote, when status is "ok" or "budget_exceeded".
+        status: "ok" (note parsed successfully -- includes the partial-note
+            case where a budget limit stopped the run early, see above),
+            "out_of_scope" (short plain-text answer, no DeskNote attempted),
+            or "error" (unrecoverable -- API failure, or DeskNote schema
+            validation failed even after repair).
+        note: the DeskNote, when status is "ok".
         out_of_scope: the plain-text answer, when status is "out_of_scope".
         error: human-readable failure description, when status is "error".
         iterations: number of Messages API calls made this run.
@@ -68,7 +75,7 @@ class RunResult(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    status: Literal["ok", "out_of_scope", "budget_exceeded", "error"]
+    status: Literal["ok", "out_of_scope", "error"]
     note: DeskNote | None = None
     out_of_scope: OutOfScopeResponse | None = None
     error: str | None = None
@@ -84,6 +91,7 @@ def run(
     registry: ToolRegistry,
     llm_client: LLMClient | None = None,
     system_prompt_path: Path | None = None,
+    tracer: Tracer | None = None,
 ) -> RunResult:
     """Run the agent loop for one query end to end (BLUEPRINT.md §5.1).
 
@@ -100,12 +108,27 @@ def run(
     `llm_client` and `system_prompt_path` default to a fresh
     `LLMClient(DEFAULT_MODEL)` and `prompts/system_v1.md` respectively;
     both are overridable for tests and for alternate prompt versions.
+
+    `tracer` is optional (BLUEPRINT.md §7 / CLAUDE.md rule on non-intrusive
+    integration): when None (the default), nothing is written and every T7
+    offline test keeps behaving exactly as before. When given a `Tracer`,
+    `run_start`/`llm_call`/`tool_call`/`run_end` events are emitted inline as
+    the loop actually reaches each point, not reconstructed afterwards.
     """
     llm_client = llm_client if llm_client is not None else LLMClient(DEFAULT_MODEL)
     system_prompt_path = (
         system_prompt_path if system_prompt_path is not None else DEFAULT_SYSTEM_PROMPT_PATH
     )
     system_text = _render_system_prompt(system_prompt_path)
+
+    start_time = time.perf_counter()
+    if tracer is not None:
+        tracer.run_start(
+            query=query,
+            prompt_version=system_prompt_path.stem,
+            model=llm_client.model,
+            budget=budget,
+        )
 
     tracker = BudgetTracker(budget)
     tool_trajectory: list[str] = []
@@ -116,21 +139,29 @@ def run(
     while True:
         exceeded = tracker.check()
         if exceeded is not None:
-            return _budget_exceeded_result(tracker, exceeded, tool_trajectory)
+            return _finish(
+                tracer, start_time, _budget_exceeded_result(tracker, exceeded, tool_trajectory)
+            )
 
         try:
-            response = llm_client.create_message(
+            response = _timed_create_message(
+                llm_client,
+                tracer,
                 system_text=system_text,
                 tool_schemas=registry.export_schemas(),
                 messages=list(messages),
                 max_tokens=budget.max_output_tokens_per_call,
             )
         except Exception as exc:  # noqa: BLE001 - nominal-path API failure, not a crash
-            return RunResult(
-                status="error",
-                error=f"Messages API call failed: {exc}",
-                iterations=tracker.iterations,
-                cost_usd=tracker.cost_usd,
+            return _finish(
+                tracer,
+                start_time,
+                RunResult(
+                    status="error",
+                    error=f"Messages API call failed: {exc}",
+                    iterations=tracker.iterations,
+                    cost_usd=tracker.cost_usd,
+                ),
             )
 
         tracker.record_iteration(
@@ -140,28 +171,77 @@ def run(
         messages.append({"role": "assistant", "content": response.content})
 
         if response.stop_reason == "tool_use":
-            messages.append(_dispatch_tool_use(response.content, registry, tool_trajectory))
+            messages.append(_dispatch_tool_use(response.content, registry, tool_trajectory, tracer))
             continue
 
         if response.stop_reason == "end_turn":
             final_text = "".join(block.text for block in response.content if block.type == "text")
-            return _finalize(
-                final_text=final_text,
-                tool_trajectory=tool_trajectory,
-                tracker=tracker,
-                messages=messages,
-                llm_client=llm_client,
-                system_text=system_text,
-                registry=registry,
-                budget=budget,
+            return _finish(
+                tracer,
+                start_time,
+                _finalize(
+                    final_text=final_text,
+                    tool_trajectory=tool_trajectory,
+                    tracker=tracker,
+                    messages=messages,
+                    llm_client=llm_client,
+                    system_text=system_text,
+                    registry=registry,
+                    budget=budget,
+                    tracer=tracer,
+                ),
             )
 
-        return RunResult(
-            status="error",
-            error=f"unexpected stop_reason from Messages API: {response.stop_reason!r}",
-            iterations=tracker.iterations,
-            cost_usd=tracker.cost_usd,
+        return _finish(
+            tracer,
+            start_time,
+            RunResult(
+                status="error",
+                error=f"unexpected stop_reason from Messages API: {response.stop_reason!r}",
+                iterations=tracker.iterations,
+                cost_usd=tracker.cost_usd,
+            ),
         )
+
+
+def _finish(tracer: Tracer | None, start_time: float, result: RunResult) -> RunResult:
+    """Emit the `run_end` trace event (if tracing) and pass `result` through unchanged.
+
+    Called at every `run()` return site so run_end always reflects the
+    actual outcome, whichever branch produced it -- see `run()`'s tracer
+    docstring paragraph.
+    """
+    if tracer is not None:
+        tracer.run_end(
+            status=result.status,
+            iterations=result.iterations,
+            cost_usd=result.cost_usd,
+            duration_ms=(time.perf_counter() - start_time) * 1000,
+        )
+    return result
+
+
+def _timed_create_message(llm_client: LLMClient, tracer: Tracer | None, **kwargs) -> Message:
+    """Call `llm_client.create_message`, timing it and emitting an `llm_call` trace event.
+
+    Exceptions from `create_message` propagate unchanged -- callers keep
+    their own try/except around this, exactly as they did around a bare
+    `create_message` call before tracing existed.
+    """
+    call_start = time.perf_counter()
+    response = llm_client.create_message(**kwargs)
+    latency_ms = (time.perf_counter() - call_start) * 1000
+    if tracer is not None:
+        usage = response.usage
+        tracer.llm_call(
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
+            cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            cost_usd=estimate_cost_usd(llm_client.model, usage),
+            latency_ms=latency_ms,
+        )
+    return response
 
 
 def _render_system_prompt(system_prompt_path: Path) -> str:
@@ -182,17 +262,30 @@ def _build_initial_user_content(query: str, session_hint: str | None) -> str:
     )
 
 
-def _dispatch_tool_use(content: list, registry: ToolRegistry, tool_trajectory: list[str]) -> dict:
+def _dispatch_tool_use(
+    content: list,
+    registry: ToolRegistry,
+    tool_trajectory: list[str],
+    tracer: Tracer | None,
+) -> dict:
     """Dispatch every tool_use block in `content`, in order, and build the tool_result message.
 
-    Mutates `tool_trajectory` by appending each dispatched tool's name.
+    Mutates `tool_trajectory` by appending each dispatched tool's name. Each
+    dispatch is timed and, if tracing, emitted as its own `tool_call` event
+    immediately (not batched).
     """
     tool_results = []
     for block in content:
         if block.type != "tool_use":
             continue
         tool_trajectory.append(block.name)
+        call_start = time.perf_counter()
         result = registry.dispatch(block.name, block.input)
+        compute_ms = (time.perf_counter() - call_start) * 1000
+        if tracer is not None:
+            tracer.tool_call(
+                name=block.name, args=block.input, result=result, compute_ms=compute_ms
+            )
         tool_results.append(
             {
                 "type": "tool_result",
@@ -214,6 +307,7 @@ def _finalize(
     system_text: str,
     registry: ToolRegistry,
     budget: Budget,
+    tracer: Tracer | None,
 ) -> RunResult:
     """Handle an `end_turn`: out-of-scope short-circuit, then DeskNote parsing with one repair."""
     stripped = final_text.strip()
@@ -239,7 +333,9 @@ def _finalize(
         }
     )
     try:
-        response = llm_client.create_message(
+        response = _timed_create_message(
+            llm_client,
+            tracer,
             system_text=system_text,
             tool_schemas=registry.export_schemas(),
             messages=list(messages),
@@ -342,7 +438,13 @@ def _try_parse_desk_note(
 def _budget_exceeded_result(
     tracker: BudgetTracker, exceeded: BudgetExceeded, tool_trajectory: list[str]
 ) -> RunResult:
-    """Build the partial DeskNote returned when a budget limit stops the run cleanly."""
+    """Build the partial-note result returned when a budget limit stops the run cleanly.
+
+    `status` is "ok", not a separate value -- BLUEPRINT.md §3.4 treats this
+    as a graceful variant of the normal path ("aborts gracefully with a
+    partial-answer note"), distinguished only by the "stopped: <reason>"
+    caveat below (see `RunResult`'s docstring).
+    """
     note = DeskNote(
         title="Partial result -- budget exceeded",
         thesis="The run stopped before completion because a budget limit was reached.",
@@ -356,7 +458,7 @@ def _budget_exceeded_result(
         tool_trajectory=list(tool_trajectory),
     )
     return RunResult(
-        status="budget_exceeded",
+        status="ok",
         note=note,
         iterations=tracker.iterations,
         cost_usd=tracker.cost_usd,

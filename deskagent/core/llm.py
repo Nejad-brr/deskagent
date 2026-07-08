@@ -25,29 +25,13 @@ import time
 import anthropic
 from anthropic.types import Message, Usage
 
+from deskagent.tracing.pricing import PRICING_USD_PER_MTOK
+
 DEFAULT_MODEL = "claude-sonnet-4-6"
 
 _MAX_ATTEMPTS = 3
 _RETRY_BASE_DELAY_S = 1.0
 _RETRY_MAX_DELAY_S = 20.0
-
-# Minimal per-model pricing, used only to feed BudgetTracker's cost ceiling
-# (core/budget.py). T8's tracer is expected to own the authoritative pricing
-# table (tracing/pricing.py, with a source URL and last-checked date per
-# BLUEPRINT.md §7) -- duplicating a small map here is a deliberate scope
-# call for T7, documented in the ticket summary rather than left silent.
-# Cache-write/-read prices assume the default 5-minute ephemeral TTL used by
-# every cache_control marker in this module (1.25x / 0.1x of input price).
-PRICING_USD_PER_MTOK: dict[str, dict[str, float]] = {
-    "claude-sonnet-4-6": {"input": 3.00, "output": 15.00, "cache_write": 3.75, "cache_read": 0.30},
-    "claude-opus-4-8": {"input": 5.00, "output": 25.00, "cache_write": 6.25, "cache_read": 0.50},
-    "claude-haiku-4-5-20251001": {
-        "input": 1.00,
-        "output": 5.00,
-        "cache_write": 1.25,
-        "cache_read": 0.10,
-    },
-}
 
 
 def estimate_cost_usd(model: str, usage: Usage) -> float:

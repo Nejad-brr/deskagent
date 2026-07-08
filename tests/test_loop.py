@@ -233,7 +233,10 @@ def test_max_iterations_exceeded_returns_partial_note_with_caveat():
 
     result = run("loop forever", None, budget, registry=registry, llm_client=llm_client)
 
-    assert result.status == "budget_exceeded"
+    # A budget limit is not a separate status (BLUEPRINT.md §3.4: "aborts
+    # gracefully with a partial-answer note") -- it's status="ok" with the
+    # limit surfaced only via the note's caveats.
+    assert result.status == "ok"
     assert result.iterations == 3
     assert client.messages.create.call_count == 3
     assert result.note is not None

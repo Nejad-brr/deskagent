@@ -246,10 +246,14 @@ later without touching tools.
 
 Notes for the implementer:
 - Tool 10 is the only genuinely new engineering (the scenario engine). Reuse the
-  bump-and-reprice machinery pattern from `risk/delta.py`. Scenario sessions must reuse the
-  parent's SABR calibration where vols aren't shifted (recalibrating the full cube per
-  scenario is wasteful; document this approximation in the tool docstring — the agent should
-  be able to state it as a caveat).
+  bump-and-reprice machinery pattern from `risk/delta.py`. Vol cube model: sticky ATM
+  normal vol. Every grid node's forward is recomputed from the re-bootstrapped scenario
+  curves (`forward_swap_rate`); alpha is then re-anchored (`alpha_from_atm`) so the node's
+  ATM normal vol lands on parent_atm + `vol_shift_bp` (0 if omitted) — a full smile
+  recalibration per scenario is wasteful, so beta/rho/nu are carried over from the parent
+  unchanged (document this approximation in the tool docstring — the agent should be able
+  to state it as a caveat). `cube_fit_error_bp` is always returned (not just when
+  `vol_shift_bp` is given).
 - Tool 7/8: `rho` is a required input by design — the agent must either get it from the user,
   solve it from a premium (tool 9), or state the assumption explicitly. Eval cases test this.
 
@@ -482,11 +486,21 @@ Acceptance: reproduce the numbers of `examples/03_cms_steepener.py` (CMS forward
 rho 0.75, implied rho from 60 bp) within 1e-8; `rho` outside [-1, 1] → `ToolError`.
 
 **T5 — Scenario engine + tool 10**
-Scope: quote-bump → re-bootstrap; SABR params carried from parent unless `vol_shift_bp`
-given (then re-anchor alpha via `alpha_from_atm`); derived session lineage.
-Acceptance: parallel +100bp shifts zero rates ~+100bp across the curve; derived sessions
-immutable and independently addressable; approximation documented in the docstring; unit
-tests for a steepening shift (2Y only) verifying the 30Y leg is untouched.
+Scope: quote-bump → re-bootstrap; vol cube rebuilt sticky-ATM — every grid node's forward
+is recomputed on the re-bootstrapped curves (`forward_swap_rate`) and alpha is re-anchored
+via `alpha_from_atm` to hit parent_atm + `vol_shift_bp` (0 if omitted); beta/rho/nu carried
+from parent unchanged; derived session lineage.
+Acceptance: parallel +100bp shifts zero rates ~+100bp across the curve; a parallel +50bp
+shift moves a cube node's embedded forward by ~+50bp; ATM vol read back via `get_smile` on
+a scenario without `vol_shift_bp` matches the parent's (sticky-ATM preservation); with
+`vol_shift_bp` the ATM vol moves by that amount; derived sessions immutable and
+independently addressable; the remaining approximation (beta/rho/nu never refit) is
+documented in the docstring; unit tests for a steepening shift (2Y only) verifying the 30Y
+leg's outright forward is untouched; a genuine bear-steepener (2Y down, 30Y up, no
+`vol_shift_bp`) moves the CMS 30Y-2Y steepener coupon in the expected direction with a
+real (>1bp) magnitude; and — pinned separately as a locality regression guard — a 2Y-only
+bump alone leaves a 5Y-expiry steepener coupon nearly unchanged, since both its CMS legs
+are forward-starting past 5Y and the 2Y pillar barely reaches that segment.
 
 **T6 — Risk & RV tools (11, 12, 13)**
 Acceptance: DV01 matches direct `key_rate_dv01` calls; carry/roll matches `rv.carry`;
@@ -512,7 +526,10 @@ grader catches a deliberately planted unsupported number in a test fixture.
 
 **T10 — Full case portfolio + rubric grader + batch mode + CI**
 Acceptance: ~40 cases per §6.2; batch-mode run completes; `ci.yml` green with the gating
-logic of §6.4; first committed scorecard.
+logic of §6.4; first committed scorecard. Portfolio must include a `scenario`-tagged case
+where the agent is asked to explain why bumping the spot 2Y pillar barely moves a 5Y-expiry
+steepener coupon, and which pillars *do* move it (T5b's forward-segment-locality finding) —
+a reasoning check the numeric/trajectory graders can't cover on their own.
 
 **T11 — Trace viewer + README + demo**
 Scope: Streamlit viewer (§7); README with architecture diagram, scorecard headline, honest

@@ -158,13 +158,73 @@ def test_parent_session_untouched_after_scenario_creation(registry_and_store, ba
 def test_parent_and_scenario_both_addressable_and_reproducible(registry_and_store, base_session_id):
     registry, _store = registry_and_store
 
-    # price_steepener_coupon (like the rest of the CMS suite) reads its CMS
-    # forwards from the cube's embedded SABRParams.forward, never from the
-    # curves directly (BLUEPRINT.md §4.3's tool 10 notes: the cube is
-    # reused, not rebuilt from the shifted curves). A curve-only shift with
-    # no vol_shift_bp therefore reprices to the EXACT same coupon as the
-    # parent — that is approximation (1) working as intended, not a bug.
-    # vol_shift_bp is what actually moves a CMS-derived price here.
+    # Sticky-ATM cube rebuild (T5b): every grid node's forward is recomputed
+    # from the scenario's re-bootstrapped curves, so a curve-only shift (no
+    # vol_shift_bp) now genuinely reprices CMS-derived numbers instead of
+    # being a no-op. This shift is a genuine bear steepener — 2Y down AND
+    # 30Y up on both curves — so both CMS legs at expiry 5Y actually move:
+    # CMS30 (a 5Yx30Y forward) sits close to the bumped 30Y pillar and rises
+    # sharply; CMS2 (5Yx2Y) barely reacts to either pillar (see the locality
+    # test below for why a 2Y-only bump alone is nearly invisible at this
+    # expiry). The 30Y-2Y spread widens and the coupon rises accordingly.
+    scn = registry.dispatch(
+        "run_curve_scenario",
+        {
+            "session_id": base_session_id,
+            "shifts": [
+                {"curve": "estr", "tenor": "2Y", "shift_bp": -25.0},
+                {"curve": "euribor6m", "tenor": "2Y", "shift_bp": -25.0},
+                {"curve": "estr", "tenor": "30Y", "shift_bp": 25.0},
+                {"curve": "euribor6m", "tenor": "30Y", "shift_bp": 25.0},
+            ],
+        },
+    )
+    assert isinstance(scn, RunCurveScenario.Output)
+
+    def price(session_id):
+        result = registry.dispatch(
+            "price_steepener_coupon",
+            {"session_id": session_id, "expiry": "5Y", "rho": 0.75},
+        )
+        assert isinstance(result, PriceSteepenerCoupon.Output)
+        return result
+
+    base_result = price(base_session_id)
+    scn_result = price(scn.new_session_id)
+    base_coupon = base_result.expected_coupon_pct
+    scn_coupon = scn_result.expected_coupon_pct
+
+    # direction: spread widens, coupon rises
+    assert scn_result.cms30_pct - scn_result.cms2_pct > base_result.cms30_pct - base_result.cms2_pct
+    assert scn_coupon > base_coupon
+    # magnitude: a real signal, not the ~0.04bp interpolation artifact a
+    # single-pillar bump produces (see the locality test) — the measured
+    # move here is ~90bp, so 1bp is a threshold with ample headroom.
+    assert (scn_coupon - base_coupon) * 100 > 1.0
+
+    # reproducible: pricing again on each session_id gives the same number
+    assert price(base_session_id).expected_coupon_pct == pytest.approx(base_coupon, abs=1e-9)
+    assert price(scn.new_session_id).expected_coupon_pct == pytest.approx(scn_coupon, abs=1e-9)
+
+
+@pytest.mark.slow
+def test_2y_only_shift_barely_moves_a_5y_expiry_steepener_coupon(
+    registry_and_store, base_session_id
+):
+    registry, _store = registry_and_store
+
+    # Locality, pinned down: CMS30 and CMS2 at expiry 5Y are forward-starting
+    # swaps on the [5Y, 35Y] and [5Y, 7Y] curve segments respectively — both
+    # well past the [0, 2Y] region a "2Y" calibration bump actually moves.
+    # Under the sticky-ATM rebuild the forward genuinely gets recomputed
+    # from the re-bootstrapped curve (it is not a frozen-forward no-op
+    # anymore), but the *segment* it's recomputed on is barely touched by
+    # this particular pillar — so the coupon should stay close to the
+    # parent's. This is correct engine behavior (transmission by forward
+    # segment, not a global parallel effect) and is exactly what
+    # compute_key_rate_dv01 (T6) will show numerically per-bucket — pin it
+    # here so a future change can't accidentally make a local bump leak
+    # into a far-dated forward.
     scn = registry.dispatch(
         "run_curve_scenario",
         {
@@ -173,7 +233,6 @@ def test_parent_and_scenario_both_addressable_and_reproducible(registry_and_stor
                 {"curve": "estr", "tenor": "2Y", "shift_bp": -25.0},
                 {"curve": "euribor6m", "tenor": "2Y", "shift_bp": -25.0},
             ],
-            "vol_shift_bp": 15.0,
         },
     )
     assert isinstance(scn, RunCurveScenario.Output)
@@ -188,11 +247,7 @@ def test_parent_and_scenario_both_addressable_and_reproducible(registry_and_stor
 
     base_coupon = price(base_session_id)
     scn_coupon = price(scn.new_session_id)
-    assert base_coupon != pytest.approx(scn_coupon, abs=1e-6)
-
-    # reproducible: pricing again on each session_id gives the same number
-    assert price(base_session_id) == pytest.approx(base_coupon, abs=1e-9)
-    assert price(scn.new_session_id) == pytest.approx(scn_coupon, abs=1e-9)
+    assert abs((scn_coupon - base_coupon) * 100) < 0.5
 
 
 # --------------------------------------------------------------------- #
@@ -278,19 +333,25 @@ def test_vol_shift_bp_moves_atm_vol_and_reanchors_alpha_only(registry_and_store,
 
 
 @pytest.mark.slow
-def test_without_vol_shift_bp_sabr_params_identical_to_parent(registry_and_store, base_session_id):
+def test_without_vol_shift_bp_atm_vol_is_sticky_but_forward_moves_with_curve(
+    registry_and_store, base_session_id
+):
     registry, _store = registry_and_store
 
     scn = registry.dispatch(
         "run_curve_scenario",
         {
             "session_id": base_session_id,
-            "shifts": [{"curve": "estr", "tenor": "2Y", "shift_bp": 10.0}],
+            "shifts": [
+                {"curve": "estr", "tenor": "2Y", "shift_bp": -25.0},
+                {"curve": "euribor6m", "tenor": "2Y", "shift_bp": -25.0},
+            ],
         },
     )
     assert isinstance(scn, RunCurveScenario.Output)
     assert scn.vol_shift_bp is None
-    assert scn.cube_fit_error_bp is None
+    # cube_fit_error_bp is now always populated (T5b), never None
+    assert scn.cube_fit_error_bp < 0.01
 
     base_smile = registry.dispatch(
         "get_smile", {"session_id": base_session_id, "expiry": "5Y", "tenor": "10Y"}
@@ -299,11 +360,55 @@ def test_without_vol_shift_bp_sabr_params_identical_to_parent(registry_and_store
         "get_smile", {"session_id": scn.new_session_id, "expiry": "5Y", "tenor": "10Y"}
     )
 
-    assert scn_smile.alpha == base_smile.alpha
+    # shape (beta, rho, nu) is carried over from the parent unchanged —
+    # this tool's one remaining approximation
     assert scn_smile.beta == base_smile.beta
     assert scn_smile.rho == base_smile.rho
     assert scn_smile.nu == base_smile.nu
-    assert scn_smile.atm_normal_vol_bp == base_smile.atm_normal_vol_bp
+    # sticky ATM: with vol_shift_bp omitted, the target is exactly the
+    # parent's own ATM vol, re-anchored on the new forward
+    assert scn_smile.atm_normal_vol_bp == pytest.approx(base_smile.atm_normal_vol_bp, abs=1e-6)
+
+
+@pytest.mark.slow
+def test_parallel_all_shift_moves_cube_node_forward_by_about_the_shift(
+    registry_and_store, base_session_id
+):
+    registry, _store = registry_and_store
+    shift_bp = 50.0
+
+    scn = registry.dispatch(
+        "run_curve_scenario",
+        {
+            "session_id": base_session_id,
+            "shifts": [
+                {"curve": "estr", "tenor": "ALL", "shift_bp": shift_bp},
+                {"curve": "euribor6m", "tenor": "ALL", "shift_bp": shift_bp},
+            ],
+        },
+    )
+    assert isinstance(scn, RunCurveScenario.Output)
+
+    def node_forward_pct(session_id):
+        result = registry.dispatch(
+            "get_smile",
+            {
+                "session_id": session_id,
+                "expiry": "5Y",
+                "tenor": "10Y",
+                "strikes_offset_bp": [0],
+            },
+        )
+        assert isinstance(result, GetSmile.Output)
+        # offset 0 => strike_pct is exactly the node's embedded forward
+        return result.strikes[0].strike_pct
+
+    base_fwd = node_forward_pct(base_session_id)
+    scn_fwd = node_forward_pct(scn.new_session_id)
+    # a parallel curve shift doesn't translate 1:1 into a forward-swap-rate
+    # move (same rationale as PARALLEL_TOL_BP for zero rates); empirically
+    # the gap is under 1bp for a 50bp parallel move, well inside this bound
+    assert (scn_fwd - base_fwd) * 100 == pytest.approx(shift_bp, abs=PARALLEL_TOL_BP)
 
 
 # --------------------------------------------------------------------- #

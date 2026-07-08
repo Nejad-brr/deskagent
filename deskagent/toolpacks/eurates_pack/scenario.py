@@ -6,10 +6,15 @@ to import eurates directly (CLAUDE.md repo map).
 
 import time
 import uuid
+from datetime import date
 from typing import Literal
 
 from eurates.curves.bootstrap import BootstrapError
+from eurates.curves.curve import Curve
 from eurates.curves.market import build_eur_market
+from eurates.data.synthetic import SAMPLE_EXPIRY_TENORS, SAMPLE_SWAP_TENORS
+from eurates.instruments.swaption import forward_swap_rate as swaption_forward_swap_rate
+from eurates.instruments.swaption import make_swaption
 from eurates.vol.calibration import SABRParams
 from eurates.vol.cube import VolCube
 from eurates.vol.sabr import alpha_from_atm
@@ -92,18 +97,23 @@ class RunCurveScenario(Tool):
     shift still moves euribor6m zero rates after re-bootstrap: that is the
     multi-curve discounting dependency, not a bug.
 
-    TWO APPROXIMATIONS baked into this tool — cite both as caveats when you
-    use its numbers:
-    (1) If vol_shift_bp is omitted, the derived session's SABR parameters
-        (including each node's calibrated `forward`) are the PARENT's
-        parameters, carried over unchanged. The smile does not react to
-        the shifted forwards — fine for a quick curve-only scenario, but it
-        understates any real smile/skew response to a large rate move.
-    (2) If vol_shift_bp is given, only alpha is re-solved per grid node
-        (via alpha_from_atm) so that node's ATM normal vol moves by
-        vol_shift_bp; beta, rho, nu, shift, and forward stay at the
-        parent's values. This is a vol-LEVEL shift, not a cube
-        recalibration — skew and curvature (rho, nu) never move.
+    Vol cube model: "sticky ATM normal vol" (the standard desk convention
+    for a curve scenario short of a full smile recalibration). For every
+    (expiry, tenor) grid node: the forward is recomputed from the
+    RE-BOOTSTRAPPED scenario curves (forward_swap_rate); alpha is then
+    re-anchored (alpha_from_atm) so that node's ATM normal vol lands on a
+    target of parent_atm + vol_shift_bp (vol_shift_bp defaults to 0, i.e.
+    the parent's own ATM vol is preserved on the new forward). beta, rho,
+    and nu are carried over from the parent unchanged.
+
+    ONE APPROXIMATION remains — cite it as a caveat when you use this
+    tool's numbers: beta, rho, and nu are never refit, so each node's
+    smile keeps its parent's shape (skew, curvature) — only its forward
+    and ATM level move. There is no way to refit rho/nu to a new market
+    strip in v1. cube_fit_error_bp in the output is the worst gap, across
+    the whole grid, between the achieved ATM vol and its target — a
+    numerical self-consistency check on the alpha solve, not a measure of
+    the sticky-ATM approximation's economic accuracy.
 
     When to use: whenever a query asks "what if rates move X" or "what if
     vol moves Y bp" — any repricing under a shifted market. Call it once
@@ -123,19 +133,20 @@ class RunCurveScenario(Tool):
         #           moved_nodes=[CurveShift(curve="estr", tenor="ALL", shift_bp=100.0),
         #                        CurveShift(curve="euribor6m", tenor="ALL", shift_bp=100.0)],
         #           vol_shift_bp=None, curve_reprice_error_bp=2.1e-12,
-        #           cube_fit_error_bp=None, meta=ToolMeta(compute_ms=...))
+        #           cube_fit_error_bp=3.4e-9, meta=ToolMeta(compute_ms=...))
     """
 
     name = "run_curve_scenario"
     description = (
         "Bump 1-20 curve quotes (estr or euribor6m, a specific tenor or 'ALL') by "
         "shift_bp, re-bootstrap, and return a NEW derived session_id — the parent "
-        "session is left untouched and stays addressable. Optionally also bump every "
-        "vol-cube node's ATM normal vol by vol_shift_bp (re-anchoring alpha only, no "
-        "full recalibration); omitting it carries the parent's SABR params over "
-        "unchanged. Returns ToolError(code='UNKNOWN_SESSION') for an unknown "
-        "session_id, or code='UNKNOWN_TENOR' if a shift's tenor doesn't match any "
-        "calibration instrument of the requested curve."
+        "session is left untouched and stays addressable. Every vol-cube node's "
+        "forward is recomputed on the new curves and alpha is re-anchored (sticky ATM "
+        "normal vol) so its ATM vol lands on the parent's ATM vol plus vol_shift_bp "
+        "(default 0); beta, rho, nu are carried over from the parent unchanged. "
+        "Returns ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or "
+        "code='UNKNOWN_TENOR' if a shift's tenor doesn't match any calibration "
+        "instrument of the requested curve."
     )
 
     class Input(BaseModel):
@@ -153,7 +164,7 @@ class RunCurveScenario(Tool):
         moved_nodes: list[CurveShift]
         vol_shift_bp: float | None
         curve_reprice_error_bp: float
-        cube_fit_error_bp: float | None
+        cube_fit_error_bp: float
         meta: ToolMeta
 
     def __init__(self, store: SessionStore):
@@ -203,18 +214,16 @@ class RunCurveScenario(Tool):
             session.valuation_date, ois_quotes, depo_quotes, irs_quotes, estr, euribor
         )
 
-        if input.vol_shift_bp is None:
-            cube = handles.cube
-            cube_fit_error_bp = None
-        else:
-            try:
-                cube, cube_fit_error_bp = _shift_cube(handles.cube, input.vol_shift_bp)
-            except ValueError as exc:
-                return ToolError(
-                    code="CALIBRATION_DIVERGED",
-                    message=f"could not re-anchor alpha after vol_shift_bp: {exc}",
-                    hint="retry with a smaller vol_shift_bp",
-                )
+        try:
+            cube, cube_fit_error_bp = _rebuild_cube(
+                handles.cube, session.valuation_date, estr, euribor, input.vol_shift_bp
+            )
+        except ValueError as exc:
+            return ToolError(
+                code="CALIBRATION_DIVERGED",
+                message=f"could not re-anchor alpha while rebuilding the cube: {exc}",
+                hint="retry with smaller shift_bp / vol_shift_bp values",
+            )
 
         new_session_id = f"scn-{uuid.uuid4().hex[:8]}"
         new_session = MarketSession(
@@ -246,26 +255,46 @@ class RunCurveScenario(Tool):
         )
 
 
-def _shift_cube(cube: VolCube, vol_shift_bp: float) -> tuple[VolCube, float]:
-    """Re-anchor alpha at every grid node so its ATM normal vol moves by vol_shift_bp.
+def _rebuild_cube(
+    cube: VolCube,
+    valuation_date: date,
+    estr: Curve,
+    euribor: Curve,
+    vol_shift_bp: float | None,
+) -> tuple[VolCube, float]:
+    """Rebuild every grid node on the scenario's re-bootstrapped curves, sticky-ATM.
 
-    beta, rho, nu, shift, and forward are copied straight from the parent's
-    node — only alpha is re-solved (`alpha_from_atm`), per this tool's
-    approximation (2). Returns the new cube plus the worst absolute gap, in
-    bp, between the achieved ATM vol and the target (old_atm + vol_shift_bp)
-    — a numerical self-consistency check on the cubic solve, analogous to
-    create_market_session's cube_fit_error_bp.
+    For each node: recompute the forward via forward_swap_rate on the new
+    `estr`/`euribor`, then re-solve alpha (`alpha_from_atm`) so the node's
+    ATM normal vol lands on parent_atm + vol_shift_bp (0 if omitted). beta,
+    rho, nu, and shift are copied straight from the parent's node — this
+    tool's one remaining approximation (see the tool docstring).
+
+    Grid nodes map 1:1, in order, to `SAMPLE_EXPIRY_TENORS x
+    SAMPLE_SWAP_TENORS` — the only grid shape `sample_swaption_market` ever
+    produces (v1 has no csv-backed cube). If a differently-shaped cube ever
+    reaches this tool the zip below would silently mispair nodes, so that
+    assumption would need revisiting first.
+
+    Returns the new cube plus the worst absolute gap, in bp, between the
+    achieved ATM vol and each node's target — a numerical self-consistency
+    check on the alpha solve, analogous to create_market_session's
+    cube_fit_error_bp.
     """
-    shift_dec = vol_shift_bp / 1e4
+    shift_dec = (vol_shift_bp or 0.0) / 1e4
     worst_bp = 0.0
     new_grid: list[list[SABRParams]] = []
-    for row in cube.grid:
+    for expiry_tenor, row in zip(SAMPLE_EXPIRY_TENORS, cube.grid):
         new_row = []
-        for params in row:
+        for swap_tenor, params in zip(SAMPLE_SWAP_TENORS, row):
+            swpt = make_swaption(valuation_date, expiry_tenor, swap_tenor, strike=0.0)
+            new_forward = swaption_forward_swap_rate(
+                swpt.fixed_schedule, swpt.float_schedule, euribor, estr
+            )
             target_atm = params.vol(params.forward) + shift_dec
             new_alpha = alpha_from_atm(
                 target_atm,
-                params.forward,
+                new_forward,
                 params.expiry,
                 params.beta,
                 params.rho,
@@ -278,7 +307,7 @@ def _shift_cube(cube: VolCube, vol_shift_bp: float) -> tuple[VolCube, float]:
                 rho=params.rho,
                 nu=params.nu,
                 shift=params.shift,
-                forward=params.forward,
+                forward=new_forward,
                 expiry=params.expiry,
             )
             achieved_atm = new_params.vol(new_params.forward)

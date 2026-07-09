@@ -18,6 +18,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from deskagent.core.budget import Budget
+from deskagent.core.schema import DeskNote
 from deskagent.registry.base import ToolError
 
 _MAX_STR_LEN = 200
@@ -45,7 +46,7 @@ class Tracer:
         tracer.run_start(query="...", prompt_version="system_v1", model="...", budget=Budget())
         tracer.llm_call(input_tokens=500, output_tokens=120, cache_read_tokens=0,
                          cache_creation_tokens=500, cost_usd=0.0033, latency_ms=812.4)
-        tracer.run_end(status="ok", iterations=1, cost_usd=0.0033, duration_ms=830.1)
+        tracer.run_end(status="ok", iterations=1, cost_usd=0.0033, duration_ms=830.1, note=note)
     """
 
     def __init__(self, path: str | Path) -> None:
@@ -114,8 +115,29 @@ class Tracer:
             },
         )
 
-    def run_end(self, *, status: str, iterations: int, cost_usd: float, duration_ms: float) -> None:
-        """Trace the end of a run: final status, total iterations, cost, and wall time."""
+    def run_end(
+        self,
+        *,
+        status: str,
+        iterations: int,
+        cost_usd: float,
+        duration_ms: float,
+        note: DeskNote | None = None,
+        out_of_scope: str | None = None,
+    ) -> None:
+        """Trace the end of a run: final status, totals, and the persisted outcome.
+
+        `note` (status="ok") and `out_of_scope` (status="out_of_scope") persist
+        the actual outcome, not just the status label -- this is what makes a
+        trace file alone sufficient to audit or re-grade a run after the fact
+        (`evals/run.py --regrade`, Ticket T9c) with no live API call. Both
+        default to None so every pre-T9c call site (offline tests included)
+        keeps working unchanged; they are also both None together when
+        status="error" (no outcome to persist) or when a caller traces a
+        status="ok"/"out_of_scope" run without threading the outcome through
+        (legacy trace, not a supported combination going forward -- see
+        BLUEPRINT.md §7).
+        """
         self._write(
             "run_end",
             {
@@ -123,6 +145,8 @@ class Tracer:
                 "iterations": iterations,
                 "cost_usd": cost_usd,
                 "duration_ms": duration_ms,
+                "note": note.model_dump(mode="json") if note is not None else None,
+                "out_of_scope": out_of_scope,
             },
         )
 

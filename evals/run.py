@@ -17,7 +17,11 @@ human runs `python -m evals.run --tags ...` for the first live pass.
 `--provenance-debug CASE_ID` (Ticket T9b P2) also makes a live call (it runs
 the named case through `execute_case_live` and dumps the resulting note's
 provenance classification instead of grading it) -- same live-mode caution
-applies.
+applies. `--regrade DIR` (Ticket T9c) is the exception: it re-grades an
+existing run directory's persisted `run_end.note` events with the current
+graders and makes no API calls at all, so it is safe to run unattended --
+the whole point is measuring a grader change for free against
+already-collected model output.
 """
 
 from __future__ import annotations
@@ -35,7 +39,8 @@ from pydantic import BaseModel, ConfigDict
 
 from deskagent.core.budget import Budget
 from deskagent.core.llm import DEFAULT_MODEL, LLMClient
-from deskagent.core.loop import RunResult, run
+from deskagent.core.loop import OutOfScopeResponse, RunResult, run
+from deskagent.core.schema import DeskNote
 from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
 from deskagent.tracing.tracer import Tracer
@@ -130,6 +135,15 @@ def grade_case(
     }
 
 
+def _note_error(result: RunResult) -> str | None:
+    """`CaseReport.note_error` for `result`: the error text, or the out-of-scope answer."""
+    if result.status == "error":
+        return result.error
+    if result.status == "out_of_scope":
+        return result.out_of_scope.text if result.out_of_scope else None
+    return None
+
+
 def run_cases(
     cases: list[EvalCase],
     *,
@@ -150,12 +164,6 @@ def run_cases(
         result = outcome.result
         grades = grade_case(case, result, outcome.known_tools, fixtures)
 
-        note_error = None
-        if result.status == "error":
-            note_error = result.error
-        elif result.status == "out_of_scope":
-            note_error = result.out_of_scope.text if result.out_of_scope else None
-
         reports.append(
             CaseReport(
                 case_id=case.id,
@@ -166,10 +174,125 @@ def run_cases(
                 duration_ms=outcome.duration_ms,
                 trace_path=str(trace_path),
                 grades=grades,
-                note_error=note_error,
+                note_error=_note_error(result),
             )
         )
     return reports
+
+
+@dataclass(frozen=True)
+class RegradeProblem:
+    """One trace file `regrade_dir` could not turn into a `CaseReport`, and why."""
+
+    case_id: str
+    reason: str
+
+
+def _last_run_end_event(trace_path: Path) -> dict | None:
+    """The last `run_end` event in `trace_path`, or None if the trace has none.
+
+    A trace missing `run_end` entirely means the process was killed
+    mid-run (Tracer's docstring: the file always reflects exactly how far a
+    run got) -- `regrade_dir` reports that as a `RegradeProblem`, not a crash.
+    """
+    run_end = None
+    for line in trace_path.read_text().splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get("type") == "run_end":
+            run_end = event
+    return run_end
+
+
+def _reconstruct_run_result(run_end: dict) -> RunResult:
+    """Rebuild the `RunResult` `run_end` was traced from (Ticket T9c `--regrade`).
+
+    Only reconstructs the fields graders/reporting need (`status`, `note`,
+    `out_of_scope`, `iterations`, `cost_usd`) -- `run_end["error"]` was never
+    persisted (T9c added `note`/`out_of_scope` only), so an "error" status
+    regrades with `error=None`; `_note_error` and `grade_case` both already
+    treat "no note" as "nothing to grade" for that status, so this loses no
+    grading behavior.
+    """
+    note = None
+    out_of_scope = None
+    if run_end["status"] == "ok" and run_end.get("note") is not None:
+        note = DeskNote.model_validate(run_end["note"])
+    elif run_end["status"] == "out_of_scope" and run_end.get("out_of_scope") is not None:
+        out_of_scope = OutOfScopeResponse(text=run_end["out_of_scope"])
+    return RunResult(
+        status=run_end["status"],
+        note=note,
+        out_of_scope=out_of_scope,
+        iterations=run_end["iterations"],
+        cost_usd=run_end["cost_usd"],
+    )
+
+
+def regrade_dir(
+    run_dir: Path, fixtures: dict[str, float]
+) -> tuple[list[CaseReport], list[RegradeProblem]]:
+    """Re-run the deterministic graders against every trace in `run_dir`, no API calls.
+
+    Ticket T9c: `run_end["note"]` (persisted since the tracer change in this
+    same ticket) is enough to rebuild a `RunResult` and re-grade it with
+    whatever the *current* code of `evals/graders/` does -- the point is
+    measuring a grader fix against real, previously-collected model output
+    without spending anything on a fresh live run.
+
+    Each `*.jsonl` file directly under `run_dir` is treated as one case's
+    trace, keyed by its filename stem (`run_cases` names them `{case.id}.jsonl`).
+    A file that can't be regraded (no `run_end` event at all, a `run_end`
+    from before Ticket T9c with no `"note"` key, or a case id no longer in
+    `evals/cases/`) is reported as a `RegradeProblem` instead of raising --
+    one bad/legacy file must not abort regrading the rest of the directory.
+    """
+    registry = ToolRegistry()
+    register_eurates_tools(registry)
+    known_tools = {schema["name"] for schema in registry.export_schemas()}
+
+    reports: list[CaseReport] = []
+    problems: list[RegradeProblem] = []
+    for trace_path in sorted(run_dir.glob("*.jsonl")):
+        case_id = trace_path.stem
+        run_end = _last_run_end_event(trace_path)
+        if run_end is None:
+            problems.append(
+                RegradeProblem(case_id, "trace has no run_end event (run never finished)")
+            )
+            continue
+        if "note" not in run_end:
+            problems.append(
+                RegradeProblem(
+                    case_id, "no persisted notes in this run dir -- predates note persistence"
+                )
+            )
+            continue
+        try:
+            (case,) = load_cases(ids=[case_id])
+        except ValueError:
+            problems.append(
+                RegradeProblem(case_id, "case id not found in evals/cases (renamed or removed?)")
+            )
+            continue
+
+        result = _reconstruct_run_result(run_end)
+        grades = grade_case(case, result, known_tools, fixtures)
+        reports.append(
+            CaseReport(
+                case_id=case.id,
+                tags=case.tags,
+                status=result.status,
+                iterations=result.iterations,
+                cost_usd=result.cost_usd,
+                duration_ms=run_end["duration_ms"],
+                trace_path=str(trace_path),
+                grades=grades,
+                note_error=_note_error(result),
+            )
+        )
+    return reports, problems
 
 
 def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> str:
@@ -287,8 +410,22 @@ def main(
             "no scorecard -- for auditing provenance-grader false positives (Ticket T9b)."
         ),
     ),
+    regrade: Path | None = typer.Option(
+        None,
+        "--regrade",
+        help=(
+            "Path to an existing run directory (e.g. evals/runs/<timestamp>/): re-grade its "
+            "persisted notes with the current graders and write regrade_report.md. Makes no "
+            "API calls -- for measuring a grader fix against already-collected model output "
+            "(Ticket T9c)."
+        ),
+    ),
 ) -> None:
     """Run the eval suite (or, with --dry-run, just validate it) and write a scorecard."""
+    if regrade is not None:
+        _run_regrade(regrade)
+        return
+
     if provenance_debug:
         _run_provenance_debug(provenance_debug, model=model)
         return
@@ -316,6 +453,48 @@ def main(
     report_path.write_text(report_text)
     typer.echo(report_text)
     typer.echo(f"wrote {report_path}")
+
+
+def _run_regrade(run_dir: Path) -> None:
+    """`--regrade` entry point: re-grade every trace under `run_dir`, no API calls (Ticket T9c).
+
+    Prints one line per skipped file (`RegradeProblem`) before the scorecard
+    so a directory that predates note persistence fails loudly and
+    per-case, not with a silently empty report. Writes `regrade_report.md`
+    into `run_dir` itself, alongside the original `report.md` (if any) --
+    the two are directly comparable: same traces, same case ids, graded by
+    whatever `evals/graders/` does at the time each was run.
+    """
+    if not run_dir.is_dir():
+        typer.echo(f"error: {run_dir} is not a directory")
+        raise typer.Exit(code=1)
+
+    fixtures = load_fixtures()
+    reports, problems = regrade_dir(run_dir, fixtures)
+
+    for problem in problems:
+        typer.echo(f"skipped {problem.case_id}: {problem.reason}")
+
+    if not reports:
+        typer.echo("\nno regradeable cases found in this run dir.")
+        raise typer.Exit(code=1)
+
+    model = _infer_model(run_dir)
+    report_text = build_report(reports, model=model, timestamp=f"regrade of {run_dir.name}")
+    report_path = run_dir / "regrade_report.md"
+    report_path.write_text(report_text)
+    typer.echo("\n" + report_text)
+    typer.echo(f"wrote {report_path}")
+
+
+def _infer_model(run_dir: Path) -> str:
+    """Best-effort model id for the regrade report header: read any trace's run_start event."""
+    for trace_path in sorted(run_dir.glob("*.jsonl")):
+        for line in trace_path.read_text().splitlines():
+            event = json.loads(line)
+            if event.get("type") == "run_start":
+                return event["model"]
+    return "unknown"
 
 
 def _run_provenance_debug(case_id: str, *, model: str) -> None:

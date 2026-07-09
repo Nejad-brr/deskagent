@@ -9,8 +9,11 @@ tests/test_graders.py -- no live run involved.
 
 from __future__ import annotations
 
+import json
+
+from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.base import GraderResult
-from evals.run import CaseReport, build_report
+from evals.run import CaseReport, RegradeProblem, build_report, regrade_dir
 
 
 def _report(case_id: str, *, provenance: GraderResult, tags: list[str] | None = None) -> CaseReport:
@@ -86,3 +89,107 @@ def test_report_omits_violations_section_for_a_case_with_no_grades_at_all():
     text = build_report([ungraded], model="claude-sonnet-4-6", timestamp="20260709T000000Z")
 
     assert "## Provenance violations" not in text
+
+
+# --------------------------------------------------------------------- #
+# regrade_dir (Ticket T9c): re-grade persisted notes, no API calls
+# --------------------------------------------------------------------- #
+
+_VALID_NOTE = DeskNote(
+    title="ESTR zero rates",
+    thesis="The ESTR zero rates are 1.87% (2Y), 2.11% (5Y), 2.37% (10Y), 2.42% (30Y).",
+    key_numbers=[
+        NumberedClaim(label="ESTR 2Y", value=1.87, unit="pct", source_tool_call="call_1"),
+        NumberedClaim(label="ESTR 5Y", value=2.11, unit="pct", source_tool_call="call_1"),
+        NumberedClaim(label="ESTR 10Y", value=2.37, unit="pct", source_tool_call="call_1"),
+        NumberedClaim(label="ESTR 30Y", value=2.42, unit="pct", source_tool_call="call_1"),
+    ],
+    analysis="Pulled directly from get_zero_rates.",
+    assumptions=[],
+    caveats=[],
+    tool_trajectory=["create_market_session", "get_zero_rates"],
+)
+
+
+def _write_run_end_trace(
+    path, *, status="ok", note: DeskNote | None = None, include_note_key: bool = True
+) -> None:
+    """Write a minimal one-event trace file: just the `run_end` event `regrade_dir` reads.
+
+    `include_note_key=False` simulates a pre-T9c trace (no "note" key at
+    all) to test the "predates note persistence" path.
+    """
+    event = {
+        "type": "run_end",
+        "ts": "2026-07-09T00:00:00+00:00",
+        "status": status,
+        "iterations": 2,
+        "cost_usd": 0.01,
+        "duration_ms": 500.0,
+    }
+    if include_note_key:
+        event["note"] = note.model_dump(mode="json") if note is not None else None
+        event["out_of_scope"] = None
+    path.write_text(json.dumps(event) + "\n")
+
+
+def test_regrade_dir_grades_a_trace_with_a_persisted_note(tmp_path):
+    _write_run_end_trace(tmp_path / "lookup_estr_zero_rates_multi_tenor.jsonl", note=_VALID_NOTE)
+
+    reports, problems = regrade_dir(tmp_path, fixtures={})
+
+    assert problems == []
+    assert len(reports) == 1
+    assert reports[0].case_id == "lookup_estr_zero_rates_multi_tenor"
+    assert reports[0].status == "ok"
+    assert "trajectory" in reports[0].grades
+    assert reports[0].grades["trajectory"].passed
+
+
+def test_regrade_dir_reports_legacy_trace_without_note_key(tmp_path):
+    _write_run_end_trace(
+        tmp_path / "lookup_estr_zero_rates_multi_tenor.jsonl", include_note_key=False
+    )
+
+    reports, problems = regrade_dir(tmp_path, fixtures={})
+
+    assert reports == []
+    assert len(problems) == 1
+    assert problems[0] == RegradeProblem(
+        "lookup_estr_zero_rates_multi_tenor",
+        "no persisted notes in this run dir -- predates note persistence",
+    )
+
+
+def test_regrade_dir_reports_unknown_case_id(tmp_path):
+    _write_run_end_trace(tmp_path / "not_a_real_case_id.jsonl", note=_VALID_NOTE)
+
+    reports, problems = regrade_dir(tmp_path, fixtures={})
+
+    assert reports == []
+    assert len(problems) == 1
+    assert problems[0].case_id == "not_a_real_case_id"
+    assert "not found" in problems[0].reason
+
+
+def test_regrade_dir_reports_trace_with_no_run_end_event(tmp_path):
+    trace_path = tmp_path / "lookup_estr_zero_rates_multi_tenor.jsonl"
+    event = {"type": "run_start", "ts": "2026-07-09T00:00:00+00:00"}
+    trace_path.write_text(json.dumps(event) + "\n")
+
+    reports, problems = regrade_dir(tmp_path, fixtures={})
+
+    assert reports == []
+    assert len(problems) == 1
+    assert "no run_end event" in problems[0].reason
+
+
+def test_regrade_dir_handles_error_and_out_of_scope_statuses_without_crashing(tmp_path):
+    _write_run_end_trace(tmp_path / "lookup_estr_zero_rates_multi_tenor.jsonl", status="error")
+
+    reports, problems = regrade_dir(tmp_path, fixtures={})
+
+    assert problems == []
+    assert len(reports) == 1
+    assert reports[0].status == "error"
+    assert reports[0].grades == {}

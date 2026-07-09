@@ -240,6 +240,38 @@ def test_extract_numbers_ignores_tenor_shorthand():
     assert numbers == []
 
 
+# --------------------------------------------------------------------- #
+# provenance grader: numbers glued to an identifier (Ticket T9c item 1a)
+# --------------------------------------------------------------------- #
+def test_extract_numbers_ignores_numbers_glued_to_cms_leg_labels():
+    numbers = extract_numbers("The raw CMS30-CMS2 spread is inverted at the front end.")
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_numbers_glued_to_curve_slope_shorthand():
+    numbers = extract_numbers("Look at 2s5s, 5s10s and 10s30s to gauge belly richness.")
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_numbers_glued_to_day_count_convention():
+    numbers = extract_numbers("Accrual is ACT/365F for this leg.")
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_numbers_glued_to_letters_on_both_sides():
+    numbers = extract_numbers("The 5Yx30Y swaption is the hedge instrument.")
+    assert numbers == []
+
+
+def test_extract_numbers_still_keeps_a_real_number_next_to_such_a_label():
+    """The glue check only excludes a number touching a letter with no space --
+    a real quantity next to (not inside) a CMS label must still be extracted."""
+    numbers = extract_numbers("CMS30 carries a 51bp CA.")
+    values = [(n.value, n.unit) for n in numbers]
+    assert (51.0, "bp") in values
+    assert not any(v == 30.0 for v, _ in values)
+
+
 def test_extract_numbers_ignores_iso_date():
     numbers = extract_numbers("Valuation date is 2026-07-03 for this run.")
     assert numbers == []
@@ -256,6 +288,27 @@ def test_extract_numbers_ignores_list_markers_but_keeps_real_numbers():
 def test_extract_numbers_keeps_standalone_year_not_in_iso_date():
     numbers = extract_numbers("We expect this to hold through 2026 at least.")
     assert [(n.value, n.unit) for n in numbers] == [(2026.0, "ratio")]
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: list/section markers and ratio composites (T9c item 1b)
+# --------------------------------------------------------------------- #
+def test_extract_numbers_ignores_bracketed_section_labels():
+    text = "The distribution splits into [A] the linear piece and [B] the optionality piece."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_treats_colon_ratio_as_a_single_non_quantity():
+    text = "The coupon is close to the floor value (roughly 1:1.88 ratio), reflecting the skew."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_colon_ratio_does_not_swallow_a_real_number_after_it():
+    text = "It splits roughly 1:1.88 ratio, and the coupon is 2.45%."
+    numbers = extract_numbers(text)
+    assert [(n.value, n.unit) for n in numbers] == [(2.45, "pct")]
 
 
 # --------------------------------------------------------------------- #
@@ -344,6 +397,128 @@ def test_provenance_tolerates_rounding_of_a_key_numbers_value():
             )
         ],
         trajectory=["create_market_session", "price_steepener_coupon"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: widened matching (Ticket T9c item 2)
+# --------------------------------------------------------------------- #
+def test_provenance_matches_bare_table_value_against_pct_key_number_ignoring_unit():
+    """T9c item 2a: a markdown table cell that dropped its "%" (e.g. "2.4160")
+    must still match a pct-unit key_numbers value ("2.416 pct"), by value alone."""
+    case = _case(query="Pull the ESTR zero rates.")
+    note = _note(
+        thesis="The 30Y ESTR zero rate is 2.4160%.",
+        analysis="| Tenor | Zero rate |\n|---|---|\n| 30Y | 2.4160 |",
+        key_numbers=[
+            NumberedClaim(
+                label="ESTR 30Y zero rate", value=2.416, unit="pct", source_tool_call="call_1"
+            )
+        ],
+        trajectory=["create_market_session", "get_zero_rates"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_provenance_matches_bare_table_value_against_ratio_key_number():
+    """T9c item 2a: a bare discount factor ("0.9633") restates a ratio-unit key_number."""
+    case = _case(query="Pull the ESTR zero rates.")
+    note = _note(
+        thesis="The 2Y ESTR discount factor is 0.9633.",
+        analysis="| Tenor | DF |\n|---|---|\n| 2Y | 0.9633 |",
+        key_numbers=[
+            NumberedClaim(
+                label="ESTR 2Y discount factor",
+                value=0.9632706382329443,
+                unit="ratio",
+                source_tool_call="call_1",
+            )
+        ],
+        trajectory=["create_market_session", "get_zero_rates"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_provenance_bare_any_unit_widening_does_not_apply_to_query_numbers():
+    """The widened any-unit pass (item 2a) is deliberately scoped to key_numbers
+    only: a bare note number must still match a query number by unit, not by
+    coincidental value alone -- a bare "ratio" 6 does not restate a "cap 6%"
+    just because the digits happen to match."""
+    case = _case(query="For the steepener (leverage 4, floor 0%, cap 6%, rho 0.75), price it.")
+    note = _note(
+        thesis="Internally, the cap parameter is 6, expressed without its percent sign.",
+        analysis="No further detail.",
+        key_numbers=[],
+        trajectory=["create_market_session", "price_steepener_coupon"],
+    )
+
+    classified = classify_numbers(case, note)
+    by_raw = {n.raw: label for n, label in classified}
+
+    assert by_raw["6"] == "unsupported"
+
+
+def test_provenance_query_numbers_match_leverage_floor_cap_rho_in_both_formats():
+    """T9c item 2b: the model's own default choices (leverage, floor/cap, rho),
+    when they restate the case's query, must be recognized whether the note
+    uses a bare form ("4") or a symbol form ("4x"/unicode "4x-like multiply"),
+    and whether the query itself uses a symbol ("0%") or not ("rho 0.75")."""
+    case = _case(
+        query=(
+            "For the 5-year CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), "
+            "break down the coupon."
+        )
+    )
+    note = _note(
+        thesis="With 4× leverage, a 0% floor and a 6% cap, at ρ=0.75.",
+        analysis="No further detail.",
+        key_numbers=[],
+        trajectory=["create_market_session", "price_cms_spread_option"],
+    )
+
+    classified = classify_numbers(case, note)
+    by_raw = {n.raw: label for n, label in classified}
+
+    assert by_raw["4"] == "matched_query"
+    assert by_raw["0%"] == "matched_query"
+    assert by_raw["6%"] == "matched_query"
+    assert by_raw["0.75"] == "matched_query"
+
+
+def test_provenance_pct_bp_equivalence_matches_key_number_across_units():
+    """T9c item 2c: "167.96bp" and a "1.6796%" key_number are the same figure."""
+    case = _case(query="Break down the steepener coupon.")
+    note = _note(
+        thesis="The linear piece contributes 167.96bp before optionality.",
+        analysis="Linear piece: 167.96bp, matching the 1.6796% figure above.",
+        key_numbers=[
+            NumberedClaim(label="linear piece", value=1.6796, unit="pct", source_tool_call="call_1")
+        ],
+        trajectory=["create_market_session", "price_cms_spread_option"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_provenance_pct_bp_equivalence_also_matches_query_numbers():
+    case = _case(query="Apply a 39bp adjustment to the base spread.")
+    note = _note(
+        thesis="We layer on the requested 0.39% adjustment.",
+        analysis="Adjustment applied: 0.39%.",
+        key_numbers=[],
+        trajectory=["create_market_session"],
     )
 
     result = grade_provenance(case, note)

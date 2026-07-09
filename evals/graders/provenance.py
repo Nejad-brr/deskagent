@@ -16,26 +16,63 @@ this is a regex over free-form model prose, not a parser):
 - Unit suffixes are recognized with zero or one space before them
   ("38.9bp", "51.4 bp", "2.446%", "4x"); multiple spaces or a line break
   between the number and its unit are not recognized and fall through to
-  the "bare" case (see below).
+  the "bare" case (see below). The multiplier suffix only recognizes ascii
+  "x" -- a unicode multiplication sign ("4× leverage") also falls
+  through to "bare" (harmless: it still extracts as unit="ratio", same as
+  an ascii-x-less bare number would).
 - A bare number (no %, bp, x, or EUR marker) is excluded when it is
-  immediately followed by a tenor unit letter (Y/M/W/D, e.g. the "30" of
-  "30Y", the "18" of "18M") -- financial tenor shorthand, not a quantity --
-  and when it falls inside a whole `YYYY-MM-DD` ISO date token (all three
-  components are excluded, not just the year). A standalone 4-digit number
-  that merely looks like a year but isn't part of an ISO date (e.g. "the
-  year 2026") is NOT excluded and must be independently supported.
+  glued directly (no space) to a letter on either side -- e.g. the "30" of
+  "30Y" or "CMS30", the "2" of "CMS2", either digit of "2s5s"/"5s10s", the
+  "365" of "ACT/365F" -- financial shorthand (tenors, CMS leg labels,
+  curve-slope codes, day-count conventions), not a quantity in prose. This
+  subsumes the older tenor-only (Y/M/W/D) check: any adjacent letter
+  disqualifies a bare match now, ticket T9c (an audit of real traces found
+  "CMS30"/"CMS2" leaking a bare "30"/"2" past the tenor-only check). It
+  also excludes when the match falls inside a whole `YYYY-MM-DD` ISO date
+  token (all three components excluded, not just the year) or inside an
+  "a:b" colon-ratio composite ("roughly 1:1.88 ratio" -- a derived
+  comparison, not two independent quantities; both sides excluded as a
+  unit). A standalone 4-digit number that merely looks like a year but
+  isn't part of an ISO date (e.g. "the year 2026") is NOT excluded and
+  must be independently supported.
 - Markdown ordered-list markers ("1. ", "2) ") are excluded only when the
   digits are the first non-whitespace content on their line; a list marker
   embedded mid-sentence is not recognized as such.
 - Every other bare number (no recognized suffix) is tagged unit="ratio".
   This is deliberately permissive for correlations/leverage figures, but it
   also means a pct-unit key_numbers value restated without its "%" sign
-  will NOT match a pct check and will surface as unsupported -- treated as
-  correct behavior (a dropped unit is exactly the kind of slip this grader
-  exists to catch), not a bug.
+  will NOT match a pct check via the normal same-unit comparison -- see
+  the widened bare-number matching below, which was added precisely
+  because a markdown table often drops the unit and this grader still
+  needs to recognize the restatement.
 - A comma-grouped amount with no "EUR" prefix (e.g. a notional written as
   "10,000,000" rather than "EUR 10,000,000") is tagged unit="ratio", not
   "eur"; it will only match a support source that also omits the prefix.
+
+Matching (`classify_numbers` / `_matches_any`), beyond plain same-unit,
+within-tolerance comparison -- both added in Ticket T9c after auditing
+real `--provenance-debug` output for false positives that were matching
+bugs, not real D1 violations:
+- pct/bp equivalence: a bp-unit number is also checked against pct-unit
+  key_numbers (and vice versa) after converting by the fixed 1 pct = 100 bp
+  factor, with that side's own rounding tolerance -- "0.39%" and "39bp" (or
+  "167.96bp" and "1.6796%") are the same figure written two ways, not an
+  unsupported one just because the note picked a different unit than
+  key_numbers did.
+- Bare numbers (no %, bp, x, or EUR marker -- see extraction limitations
+  above) get a second matching pass against `key_numbers` **ignoring
+  unit**, comparing value only with the "ratio" tolerance: a markdown table
+  cell that dropped its "%"/no-unit df value ("2.4160" restating a
+  2.416-pct key_number, "0.9633" restating a 0.9633-ratio discount factor)
+  still counts as a restatement. This widened pass is intentionally scoped
+  to `key_numbers` only, not `case.query` -- a bare query number's unit is
+  never ambiguous the way a stripped-down table cell's is.
+
+See this module's docstring's closing note (bottom of file, after
+`format_debug_dump`) for the categories of `unsupported_number` still
+expected to fire after all of the above -- those are real D1 violations,
+not grader bugs, and are BLUEPRINT.md/CLAUDE.md's cue to fix the *prompt*
+(Ticket T10), not this file.
 """
 
 from __future__ import annotations
@@ -66,21 +103,32 @@ _NUMBER_RE = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
-_TENOR_SUFFIX_RE = re.compile(r"[YMWD]", re.IGNORECASE)
+_LETTER_RE = re.compile(r"[A-Za-z]")
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _LIST_MARKER_TAIL_RE = re.compile(r"[.)]\s")
+#: "a:b" colon-ratio composite ("1:1.88") -- a single derived comparison, not
+#: two independent quantities (Ticket T9c item 1b).
+_RATIO_COMPOSITE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?\b")
 
 _UNIT_BY_GROUP = {"eur": "eur", "pct": "pct", "bp": "bp", "mult": "ratio", "bare": "ratio"}
 
 
 @dataclass(frozen=True)
 class ExtractedNumber:
-    """One quantitative number found in prose, with its inferred unit and surrounding text."""
+    """One quantitative number found in prose, with its inferred unit and surrounding text.
+
+    `has_unit_marker` is True for eur/pct/bp/mult matches (an explicit "%",
+    "bp", "x", or "EUR" in the text) and False for a bare match with none of
+    those -- `_matches_any`'s widened key_numbers pass (Ticket T9c item 2a)
+    only applies when this is False, since only a bare number's unit is
+    actually ambiguous.
+    """
 
     value: float
     unit: str
     raw: str
     context: str
+    has_unit_marker: bool
 
 
 def _is_list_marker(text: str, start: int, end: int) -> bool:
@@ -91,12 +139,26 @@ def _is_list_marker(text: str, start: int, end: int) -> bool:
     return bool(_LIST_MARKER_TAIL_RE.match(text, end))
 
 
+def _is_glued_to_letter(text: str, start: int, end: int) -> bool:
+    """True if the bare match at [start:end) has a letter immediately before or after it.
+
+    No space means the digits are part of a token, not a number in prose --
+    tenor/frequency shorthand (30Y, 18M), CMS leg labels (CMS30, CMS2),
+    curve-slope shorthand (2s5s, 5s10s, 10s30s), day-count conventions
+    (ACT/365F) all glue digits directly to letters (Ticket T9c item 1a).
+    """
+    before = text[start - 1] if start > 0 else ""
+    after = text[end] if end < len(text) else ""
+    return bool(_LETTER_RE.match(before) or _LETTER_RE.match(after))
+
+
 def extract_numbers(text: str) -> list[ExtractedNumber]:
     """Extract every quantitative number from `text`, tagged with its inferred unit.
 
     See this module's docstring for the extraction rules and their known limitations.
     """
     date_spans = [m.span() for m in _ISO_DATE_RE.finditer(text)]
+    ratio_spans = [m.span() for m in _RATIO_COMPOSITE_RE.finditer(text)]
 
     results: list[ExtractedNumber] = []
     for match in _NUMBER_RE.finditer(text):
@@ -104,9 +166,11 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         start, end = match.span()
 
         if kind == "bare":
-            if _TENOR_SUFFIX_RE.match(text, end):
+            if _is_glued_to_letter(text, start, end):
                 continue
             if any(ds <= start < de for ds, de in date_spans):
+                continue
+            if any(rs <= start < re_ for rs, re_ in ratio_spans):
                 continue
             if _is_list_marker(text, start, end):
                 continue
@@ -115,7 +179,11 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
         context = text[max(0, start - 30) : min(len(text), end + 30)]
         results.append(
             ExtractedNumber(
-                value=value, unit=_UNIT_BY_GROUP[kind], raw=match.group(), context=context
+                value=value,
+                unit=_UNIT_BY_GROUP[kind],
+                raw=match.group(),
+                context=context,
+                has_unit_marker=kind != "bare",
             )
         )
     return results
@@ -128,11 +196,67 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
 Classification = str  # Literal["matched_key_number", "matched_query", "unsupported"]
 
 
-def _matches_any(number: ExtractedNumber, universe: list[tuple[float, str]]) -> bool:
+#: 1 pct == 100 bp -- fixed conversion factor for the pct/bp equivalence
+#: check in `_matches_any` (Ticket T9c item 2c). "0.39%" and "39bp" are the
+#: same figure written in two units, not two independent numbers.
+_PCT_BP_FACTOR = 100.0
+
+
+def _pct_bp_equivalent(value: float, unit: str) -> tuple[float, str] | None:
+    """The (value, unit) `value`/`unit` would be if expressed in the other pct/bp unit.
+
+    Returns None for any unit other than "pct"/"bp" -- there's no equivalent
+    conversion for ratio/eur numbers.
+    """
+    if unit == "pct":
+        return value * _PCT_BP_FACTOR, "bp"
+    if unit == "bp":
+        return value / _PCT_BP_FACTOR, "pct"
+    return None
+
+
+def _matches_any(
+    number: ExtractedNumber,
+    universe: list[tuple[float, str]],
+    *,
+    allow_bare_any_unit: bool = False,
+) -> bool:
+    """True if `number` restates some (value, unit) pair in `universe`, within tolerance.
+
+    Three passes, each widening on a real false-positive family found by the
+    T9c trace audit (see this module's docstring):
+    1. Same unit, within that unit's rounding tolerance -- the original rule.
+    2. pct/bp equivalence (item 2c): converts `number` to its pct/bp opposite
+       and retries with the converted unit's own tolerance, so "39bp" matches
+       a "0.39%" key_number and vice versa.
+    3. `allow_bare_any_unit` (item 2a, `classify_numbers` only sets this for
+       the `key_numbers` universe): a bare number (no %, bp, x, or EUR
+       marker -- see `ExtractedNumber.has_unit_marker`) also matches on value
+       alone, ignoring unit, with the "ratio" tolerance -- a markdown table
+       cell that dropped its unit still restates the value.
+    """
     tolerance = _ROUNDING_TOLERANCE_ABS[number.unit]
-    return any(
+    if any(
         unit == number.unit and abs(value - number.value) <= tolerance for value, unit in universe
-    )
+    ):
+        return True
+
+    equivalent = _pct_bp_equivalent(number.value, number.unit)
+    if equivalent is not None:
+        equiv_value, equiv_unit = equivalent
+        equiv_tolerance = _ROUNDING_TOLERANCE_ABS[equiv_unit]
+        if any(
+            unit == equiv_unit and abs(value - equiv_value) <= equiv_tolerance
+            for value, unit in universe
+        ):
+            return True
+
+    if allow_bare_any_unit and not number.has_unit_marker:
+        ratio_tolerance = _ROUNDING_TOLERANCE_ABS["ratio"]
+        if any(abs(value - number.value) <= ratio_tolerance for value, _unit in universe):
+            return True
+
+    return False
 
 
 def classify_numbers(
@@ -145,13 +269,16 @@ def classify_numbers(
     itself share one implementation instead of two copies that could drift.
     Checks `note.key_numbers` before `case.query` so a number that happens to
     appear in both is reported as the more informative "matched_key_number".
+    The unit-agnostic bare-number pass (`_matches_any`'s `allow_bare_any_unit`,
+    Ticket T9c item 2a) is only enabled for `key_numbers` -- a bare query
+    number's unit is never ambiguous the way a stripped-down table cell's is.
     """
     key_numbers_universe = [(c.value, c.unit) for c in note.key_numbers]
     query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
 
     classified = []
     for number in extract_numbers(f"{note.thesis}\n\n{note.analysis}"):
-        if _matches_any(number, key_numbers_universe):
+        if _matches_any(number, key_numbers_universe, allow_bare_any_unit=True):
             classification = "matched_key_number"
         elif _matches_any(number, query_universe):
             classification = "matched_query"
@@ -215,3 +342,46 @@ def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
         lines.append(f"- {number.raw!r} (unit={number.unit}) -> {classification}")
         lines.append(f"    context: ...{number.context}...")
     return "\n".join(lines)
+
+
+#: Remaining `unsupported_number` categories, confirmed by a Ticket T9c regrade of a
+#: fresh live run over lookup_estr_zero_rates_multi_tenor,
+#: pricing_steepener_reference_demo, and pricing_steepener_coupon_decomposition_witness
+#: after the item 1/2 fixes above landed (evals/runs/20260709T151356Z). These are D1
+#: doing its job, not grader bugs -- BLUEPRINT.md/CLAUDE.md's cue to fix the *prompt*
+#: (Ticket T10), not extraction/matching here:
+#:
+#: 1. Assumed defaults restated in prose but never registered as a key_numbers claim
+#:    or given in the query -- e.g. pricing_steepener_reference_demo's query never
+#:    specifies leverage/floor/cap, so the model's own desk-standard default ("4x
+#:    leverage, 0%/6% floor/cap", BLUEPRINT.md §5.2) has nowhere to restate from.
+#:    Fix: the prompt should tell the model to add every assumed default it states to
+#:    key_numbers, not just to `assumptions`.
+#: 2. Tool-output figures restated in prose or a markdown table without being added
+#:    to key_numbers -- SABR beta/rho/nu, discount factors, CMS annuities. The
+#:    fixed value is real and tool-sourced, but classify_numbers has nothing in
+#:    key_numbers to match it against. Fix: same as above, or a prompt instruction
+#:    to not print a raw tool-output table at all if its cells won't be registered.
+#: 3. Genuine arithmetic the model performed on tool outputs and stated, with or
+#:    without showing its formula (curve-segment differences, leveraged sums,
+#:    decomposition breakdowns, percentage splits) -- this is D1's central target,
+#:    the canonical "4 x 0.389% = 1.556%" case in this module's opening docstring.
+#:    Not a bug to fix; a correct catch. Fix (T10): a tool for the specific
+#:    decomposition, or an explicit instruction to state the derivation is
+#:    unavailable rather than compute it inline.
+#: 4. Model-invented hypothetical/placeholder values used as a reasoning device,
+#:    never tool-sourced and never meant to be a claim -- a counterfactual ("vs.
+#:    rho=0") or a placeholder extreme (floor=-99%/cap=99% to simulate "no
+#:    floor/cap" in prose without an actual tool call at those strikes). Same
+#:    fix direction as #1/#2 if the placeholder was in fact used in a real tool
+#:    call (then it's a tool-call argument, not a derivation); otherwise a prompt
+#:    instruction against inventing illustrative numbers not backed by a call.
+#:
+#: Separately, this same regrade surfaced extraction gaps this ticket deliberately
+#: did NOT fix (not in its scope -- item 1's exclusion list is letter-glued numbers
+#: and colon-ratio composites only): a number hyphen-glued to a word ("20-year",
+#: no letter directly touching the digits so the item-1a check doesn't fire), a
+#: markdown heading number with a space before it ("Piece 2"), and the literal "0"
+#: inside a max(...,0) floor-function formula. These read as false positives in a
+#: debug dump but are genuinely out of this ticket's item 1/2 scope (CLAUDE.md rule
+#: 1) -- worth a follow-up ticket if they recur often enough to matter.

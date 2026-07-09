@@ -400,7 +400,10 @@ is exactly the skill under test.
 
 Trace = one JSONL file per run. Event types: `run_start` (query, prompt version, model,
 budgets), `llm_call` (input/output tokens, cache hit tokens, cost, latency), `tool_call`
-(name, args, result summary, compute_ms, error?), `run_end` (status, totals).
+(name, args, result summary, compute_ms, error?), `run_end` (status, totals, **and the run's
+persisted outcome**: the full `DeskNote` when `status="ok"`, or the plain-text answer when
+`status="out_of_scope"` -- added Ticket T9c so a trace file alone is sufficient to re-grade a
+run afterward with no live API call, e.g. `python -m evals.run --regrade DIR`).
 
 `tracing/viewer.py` (Streamlit): pick a run → timeline of events, cumulative cost curve,
 tool latency table, final note side-by-side with its claims-to-calls mapping. Reuse your

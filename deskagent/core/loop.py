@@ -131,6 +131,9 @@ def run(
     offline test keeps behaving exactly as before. When given a `Tracer`,
     `run_start`/`llm_call`/`tool_call`/`run_end` events are emitted inline as
     the loop actually reaches each point, not reconstructed afterwards.
+    `run_end` carries the finished `DeskNote` (or out-of-scope text) itself
+    (Ticket T9c), so a trace file is enough on its own to re-grade a run
+    later with no live API call.
     """
     llm_client = llm_client if llm_client is not None else LLMClient(DEFAULT_MODEL)
     system_prompt_path = (
@@ -248,7 +251,11 @@ def _finish(tracer: Tracer | None, start_time: float, result: RunResult) -> RunR
 
     Called at every `run()` return site so run_end always reflects the
     actual outcome, whichever branch produced it -- see `run()`'s tracer
-    docstring paragraph.
+    docstring paragraph. This is also the single choke point that persists
+    `result.note`/`result.out_of_scope` into the trace (Ticket T9c): every
+    caller of `run()` with a tracer -- `deskagent ask --trace`, the eval
+    runner -- gets a re-gradeable/auditable trace for free, not just the
+    eval harness.
     """
     if tracer is not None:
         tracer.run_end(
@@ -256,6 +263,8 @@ def _finish(tracer: Tracer | None, start_time: float, result: RunResult) -> RunR
             iterations=result.iterations,
             cost_usd=result.cost_usd,
             duration_ms=(time.perf_counter() - start_time) * 1000,
+            note=result.note,
+            out_of_scope=result.out_of_scope.text if result.out_of_scope else None,
         )
     return result
 

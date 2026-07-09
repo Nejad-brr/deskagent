@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from deskagent.core.budget import Budget
 from deskagent.core.llm import LLMClient
 from deskagent.core.loop import run
+from deskagent.core.schema import DeskNote, NumberedClaim
 from deskagent.registry.base import Tool, ToolError
 from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
@@ -116,6 +117,60 @@ def test_tracer_writes_valid_jsonl_events(tmp_path):
         assert event["ts"]  # ISO8601 timestamp present on every event
 
 
+# --- 1b. run_end persists the note / out_of_scope outcome (Ticket T9c) ------
+
+
+def test_run_end_without_note_or_out_of_scope_writes_null_fields(tmp_path):
+    """A caller that doesn't thread an outcome through (or a status="error" run)
+    still gets a well-formed event with explicit nulls, not missing keys --
+    --regrade (evals/run.py) tells this apart from a pre-T9c legacy trace by
+    checking for the "note" key's presence, not its value."""
+    tracer = Tracer(tmp_path / "run.jsonl")
+    tracer.run_end(status="error", iterations=1, cost_usd=0.0, duration_ms=10.0)
+
+    event = _read_events(tracer.path)[0]
+    assert event["note"] is None
+    assert event["out_of_scope"] is None
+
+
+def test_run_end_persists_the_full_desk_note(tmp_path):
+    tracer = Tracer(tmp_path / "run.jsonl")
+    note = DeskNote(
+        title="5Y EUR swap rate",
+        thesis="The 5Y EUR swap rate is 2.50%.",
+        key_numbers=[
+            NumberedClaim(label="5Y swap rate", value=2.5, unit="pct", source_tool_call="call_1")
+        ],
+        analysis="Looked up via lookup_rate.",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["lookup_rate"],
+    )
+    tracer.run_end(status="ok", iterations=1, cost_usd=0.001, duration_ms=200.0, note=note)
+
+    event = _read_events(tracer.path)[0]
+    assert event["out_of_scope"] is None
+    assert event["note"]["title"] == "5Y EUR swap rate"
+    assert event["note"]["key_numbers"][0]["value"] == 2.5
+    # round-trips back into a DeskNote with no loss
+    assert DeskNote.model_validate(event["note"]) == note
+
+
+def test_run_end_persists_out_of_scope_text(tmp_path):
+    tracer = Tracer(tmp_path / "run.jsonl")
+    tracer.run_end(
+        status="out_of_scope",
+        iterations=1,
+        cost_usd=0.0,
+        duration_ms=50.0,
+        out_of_scope="I can only help with EUR rates questions.",
+    )
+
+    event = _read_events(tracer.path)[0]
+    assert event["note"] is None
+    assert event["out_of_scope"] == "I can only help with EUR rates questions."
+
+
 def test_tool_call_records_tool_error_message(tmp_path):
     tracer = Tracer(tmp_path / "run.jsonl")
     tracer.tool_call(
@@ -218,6 +273,9 @@ def test_full_mocked_run_produces_all_four_event_types(tmp_path):
     run_end = events[-1]
     assert run_end["status"] == "ok"
     assert run_end["iterations"] == 2
+    # Ticket T9c: run_end persists the finished note itself, not just "ok".
+    assert run_end["note"]["title"] == "5Y EUR swap rate"
+    assert run_end["out_of_scope"] is None
 
 
 def test_budget_exceeded_run_still_writes_run_start_and_run_end(tmp_path):

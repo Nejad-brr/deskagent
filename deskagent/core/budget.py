@@ -14,6 +14,13 @@ class Budget(BaseModel):
     API call (core/llm.py); the other two fields are cumulative limits
     BudgetTracker checks before every iteration.
 
+    `max_output_tokens_per_call` was raised from 2000 to 4000 after the first
+    eval run (Ticket T9b, P1): the final DeskNote is structurally the
+    largest output of a run, and 2000 -- sized for intermediate tool-planning
+    turns -- truncated it on the two `pricing`-tagged steepener cases
+    (`stop_reason="max_tokens"`, JSON cut mid-note). See core/loop.py's
+    max_tokens recovery path for the runtime-side complement to this bump.
+
     Attributes:
         max_iterations: maximum number of Messages API calls in one run.
         max_output_tokens_per_call: `max_tokens` cap for every individual call.
@@ -23,7 +30,7 @@ class Budget(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_iterations: int = 12
-    max_output_tokens_per_call: int = 2000
+    max_output_tokens_per_call: int = 4000
     max_cost_per_run_usd: float = 0.25
 
 

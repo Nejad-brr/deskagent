@@ -121,11 +121,44 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     return results
 
 
-def _is_supported(number: ExtractedNumber, universe: list[tuple[float, str]]) -> bool:
+#: A number's provenance classification (Ticket T9b P2 instrumentation).
+#: "matched_key_number": restates a note.key_numbers value (within rounding).
+#: "matched_query": restates a number given in the case's own query instead.
+#: "unsupported": neither -- a D1 violation.
+Classification = str  # Literal["matched_key_number", "matched_query", "unsupported"]
+
+
+def _matches_any(number: ExtractedNumber, universe: list[tuple[float, str]]) -> bool:
     tolerance = _ROUNDING_TOLERANCE_ABS[number.unit]
     return any(
         unit == number.unit and abs(value - number.value) <= tolerance for value, unit in universe
     )
+
+
+def classify_numbers(
+    case: EvalCase, note: DeskNote
+) -> list[tuple[ExtractedNumber, Classification]]:
+    """Classify every number extracted from `note.thesis` + `note.analysis` (T9b P2).
+
+    This is `grade_provenance`'s matching logic, split out and made
+    inspectable so `--provenance-debug` (evals/run.py) and `grade_provenance`
+    itself share one implementation instead of two copies that could drift.
+    Checks `note.key_numbers` before `case.query` so a number that happens to
+    appear in both is reported as the more informative "matched_key_number".
+    """
+    key_numbers_universe = [(c.value, c.unit) for c in note.key_numbers]
+    query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
+
+    classified = []
+    for number in extract_numbers(f"{note.thesis}\n\n{note.analysis}"):
+        if _matches_any(number, key_numbers_universe):
+            classification = "matched_key_number"
+        elif _matches_any(number, query_universe):
+            classification = "matched_query"
+        else:
+            classification = "unsupported"
+        classified.append((number, classification))
+    return classified
 
 
 def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
@@ -137,11 +170,8 @@ def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
     violation. `score` is the fraction of extracted numbers that are
     supported (1.0 if none were found at all).
     """
-    universe = [(c.value, c.unit) for c in note.key_numbers]
-    universe += [(n.value, n.unit) for n in extract_numbers(case.query)]
-
-    numbers = extract_numbers(f"{note.thesis}\n\n{note.analysis}")
-    if not numbers:
+    classified = classify_numbers(case, note)
+    if not classified:
         return GraderResult(
             name="provenance",
             passed=True,
@@ -149,8 +179,8 @@ def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
             details=["no numbers found in thesis/analysis"],
         )
 
-    violations = [n for n in numbers if not _is_supported(n, universe)]
-    score = (len(numbers) - len(violations)) / len(numbers)
+    violations = [n for n, classification in classified if classification == "unsupported"]
+    score = (len(classified) - len(violations)) / len(classified)
 
     if violations:
         details = [
@@ -158,6 +188,30 @@ def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
             for v in violations
         ]
     else:
-        details = [f"all {len(numbers)} extracted number(s) supported"]
+        details = [f"all {len(classified)} extracted number(s) supported"]
 
     return GraderResult(name="provenance", passed=not violations, score=score, details=details)
+
+
+def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
+    """Human-readable per-number classification dump for `--provenance-debug` (T9b P2).
+
+    Lists every number `extract_numbers` finds in `note.thesis` +
+    `note.analysis`, its inferred unit, its classification
+    (matched_key_number / matched_query / unsupported), and the surrounding
+    text -- so a human can audit real D1 violations vs. regex-extraction
+    artifacts (tenor shorthand slipping through, a dropped "%" sign, ...)
+    before deciding whether to fix the regex, the D1 rule, or the system
+    prompt. Deliberately not machine-parsed elsewhere -- this is for reading,
+    not for another grader to consume.
+    """
+    classified = classify_numbers(case, note)
+    lines = [f"provenance debug: case={case.id!r} ({len(classified)} number(s) extracted)", ""]
+    if not classified:
+        lines.append("(no numbers found in thesis/analysis)")
+        return "\n".join(lines)
+
+    for number, classification in classified:
+        lines.append(f"- {number.raw!r} (unit={number.unit}) -> {classification}")
+        lines.append(f"    context: ...{number.context}...")
+    return "\n".join(lines)

@@ -3,7 +3,8 @@
 `run()` owns message assembly, the tool_use/tool_result dispatch loop, budget
 enforcement, and DeskNote parsing with one repair round-trip. It never raises
 for a nominal failure mode (API error, tool error, budget exceeded, parse
-failure) -- every one of those is a handled path that returns a RunResult.
+failure, output truncated at max_output_tokens_per_call) -- every one of
+those is a handled path that returns a RunResult.
 
 The registry passed to `run()` must already have its tools registered by the
 caller (e.g. `register_eurates_tools`, in toolpacks/eurates_pack). core/loop.py
@@ -32,6 +33,17 @@ from deskagent.tracing.tracer import Tracer
 DEFAULT_SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "system_v1.md"
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
+
+#: Sent once when a response is cut off by max_output_tokens_per_call (P1a, T9b).
+#: Asks for a shorter rewrite rather than an identical retry, which would just
+#: retruncate at the same point.
+_MAX_TOKENS_RECOVERY_MESSAGE = (
+    "Your previous response was cut off because it exceeded the output token limit "
+    "(max_output_tokens_per_call). Rewrite your final DeskNote now, but make it "
+    "substantially more concise: shorter analysis prose, no verbatim restatement of tool "
+    "outputs, and no more than one or two caveats/assumptions. Do not repeat the previous "
+    "draft -- produce a complete, valid, shorter DeskNote JSON that fits within the limit."
+)
 
 
 class OutOfScopeResponse(BaseModel):
@@ -104,6 +116,11 @@ def run(
     3. On `end_turn`, parse the final text into a DeskNote (with the
        out-of-scope short-circuit and one repair round-trip described on
        `RunResult`).
+    4. On `max_tokens` (the response was truncated by
+       `budget.max_output_tokens_per_call`): one recovery attempt asking the
+       model to redo the note more concisely -- not an identical retry, which
+       would just retruncate at the same point. If the recovery attempt is
+       itself cut off by `max_tokens`, the run ends with `status="error"`.
 
     `llm_client` and `system_prompt_path` default to a fresh
     `LLMClient(DEFAULT_MODEL)` and `prompts/system_v1.md` respectively;
@@ -135,6 +152,7 @@ def run(
     messages: list[dict] = [
         {"role": "user", "content": _build_initial_user_content(query, session_hint)}
     ]
+    max_tokens_retried = False
 
     while True:
         exceeded = tracker.check()
@@ -191,6 +209,27 @@ def run(
                     tracer=tracer,
                 ),
             )
+
+        if response.stop_reason == "max_tokens":
+            if max_tokens_retried:
+                return _finish(
+                    tracer,
+                    start_time,
+                    RunResult(
+                        status="error",
+                        error=(
+                            "response truncated at max_output_tokens_per_call "
+                            f"({budget.max_output_tokens_per_call}) even after being asked "
+                            "to redo the note more concisely -- giving up after one recovery "
+                            "attempt"
+                        ),
+                        iterations=tracker.iterations,
+                        cost_usd=tracker.cost_usd,
+                    ),
+                )
+            max_tokens_retried = True
+            messages.append({"role": "user", "content": _MAX_TOKENS_RECOVERY_MESSAGE})
+            continue
 
         return _finish(
             tracer,

@@ -14,6 +14,10 @@ CLAUDE.md rule 3 / this ticket's scope (item 7): this module is never
 invoked in live mode by an automated agent -- only `--dry-run` (load +
 validate cases and fixtures, no API calls) is safe to run unattended. A
 human runs `python -m evals.run --tags ...` for the first live pass.
+`--provenance-debug CASE_ID` (Ticket T9b P2) also makes a live call (it runs
+the named case through `execute_case_live` and dumps the resulting note's
+provenance classification instead of grading it) -- same live-mode caution
+applies.
 """
 
 from __future__ import annotations
@@ -36,7 +40,13 @@ from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
 from deskagent.tracing.tracer import Tracer
 from evals.fixtures.build import VALUES_PATH
-from evals.graders import GraderResult, grade_numeric, grade_provenance, grade_trajectory
+from evals.graders import (
+    GraderResult,
+    format_debug_dump,
+    grade_numeric,
+    grade_provenance,
+    grade_trajectory,
+)
 from evals.schema import EvalCase, load_cases
 
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
@@ -204,6 +214,8 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
             f"| {tag} | {n} | {numeric_acc:.1%} | {traj_validity:.1%} | {unsupported_rate:.1%} |"
         )
 
+    lines += _provenance_violations_section(reports)
+
     total_cost = sum(r.cost_usd for r in reports)
     durations = [r.duration_ms for r in reports]
     median_ms = statistics.median(durations) if durations else 0.0
@@ -224,6 +236,33 @@ def _grade_cell(grade: GraderResult | None) -> str:
     return f"{mark} ({grade.score:.0%})"
 
 
+def _provenance_violations_section(reports: list[CaseReport]) -> list[str]:
+    """Per-case provenance violation listing (Ticket T9b P2 instrumentation).
+
+    The aggregate "unsupported-number rate" column in the by-tag table tells
+    you *how much* provenance failed, not *which numbers, in what context* --
+    this section is the detail view needed to tell a real D1 violation apart
+    from a regex-extraction artifact before touching the rule (see
+    evals/graders/provenance.py's module docstring). Only cases with at
+    least one violation get a subsection; a clean run adds nothing here.
+    """
+    failing = [
+        r for r in reports if (grade := r.grades.get("provenance")) is not None and not grade.passed
+    ]
+    if not failing:
+        return []
+
+    lines = ["", "## Provenance violations", ""]
+    for r in failing:
+        grade = r.grades["provenance"]
+        lines.append(f"### {r.case_id} ({grade.score:.0%} supported)")
+        lines.append("")
+        for detail in grade.details:
+            lines.append(f"- {detail}")
+        lines.append("")
+    return lines
+
+
 @app.command()
 def main(
     tags: str | None = typer.Option(
@@ -238,8 +277,22 @@ def main(
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Load and validate cases + fixtures; make no API calls."
     ),
+    provenance_debug: str | None = typer.Option(
+        None,
+        "--provenance-debug",
+        help=(
+            "Case id: run only that case live and print every number extracted from its "
+            "final note's thesis/analysis, its provenance classification "
+            "(matched_key_number/matched_query/unsupported), and surrounding context. Makes "
+            "no scorecard -- for auditing provenance-grader false positives (Ticket T9b)."
+        ),
+    ),
 ) -> None:
     """Run the eval suite (or, with --dry-run, just validate it) and write a scorecard."""
+    if provenance_debug:
+        _run_provenance_debug(provenance_debug, model=model)
+        return
+
     tag_list = [t.strip() for t in tags.split(",")] if tags else None
     case_ids = [c.strip() for c in cases.split(",")] if cases else None
 
@@ -263,6 +316,36 @@ def main(
     report_path.write_text(report_text)
     typer.echo(report_text)
     typer.echo(f"wrote {report_path}")
+
+
+def _run_provenance_debug(case_id: str, *, model: str) -> None:
+    """`--provenance-debug` entry point: run one case live and dump its classified numbers.
+
+    Reuses `execute_case_live` (the same strategy `run_cases` uses) so the
+    debugged note comes from a real end-to-end run, not a hand-built one --
+    the whole point is auditing what the model actually wrote. Writes its own
+    trace under `RUNS_DIR/<timestamp>-provenance-debug/` but no scorecard.
+    """
+    try:
+        (case,) = load_cases(ids=[case_id])
+    except ValueError as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(code=1) from exc
+
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    trace_path = RUNS_DIR / f"{timestamp}-provenance-debug" / f"{case.id}.jsonl"
+    outcome = execute_case_live(case, model, trace_path, Budget())
+    result = outcome.result
+
+    if result.status != "ok" or result.note is None:
+        typer.echo(
+            f"case {case.id!r} did not produce a DeskNote (status={result.status!r}); "
+            "nothing to debug"
+        )
+        raise typer.Exit(code=1)
+
+    typer.echo(format_debug_dump(case, result.note))
+    typer.echo(f"\ntrace: {trace_path}")
 
 
 def _print_dry_run_summary(selected: list[EvalCase], fixtures: dict[str, float]) -> None:

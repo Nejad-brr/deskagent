@@ -11,7 +11,12 @@ from __future__ import annotations
 
 from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.numeric import grade_numeric
-from evals.graders.provenance import extract_numbers, grade_provenance
+from evals.graders.provenance import (
+    classify_numbers,
+    extract_numbers,
+    format_debug_dump,
+    grade_provenance,
+)
 from evals.graders.trajectory import grade_trajectory
 from evals.schema import EvalCase, GroundTruth, NumericCheck, NumericExpected, TrajectoryCheck
 
@@ -344,3 +349,67 @@ def test_provenance_tolerates_rounding_of_a_key_numbers_value():
     result = grade_provenance(case, note)
 
     assert result.passed
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: classify_numbers / format_debug_dump (T9b P2)
+# --------------------------------------------------------------------- #
+def test_classify_numbers_distinguishes_key_number_query_and_unsupported():
+    case = _case(query="Price the 5Y steepener at rho 0.75.")
+    note = _note(
+        thesis="The coupon is 2.45%, assuming rho 0.75, roughly 47bp above the floor.",
+        analysis="No further detail.",
+        key_numbers=[
+            NumberedClaim(
+                label="steepener coupon",
+                value=2.445563273520069,
+                unit="pct",
+                source_tool_call="call_1",
+            )
+        ],
+        trajectory=["create_market_session", "price_steepener_coupon"],
+    )
+
+    classified = classify_numbers(case, note)
+    by_raw = {n.raw: label for n, label in classified}
+
+    assert by_raw["2.45%"] == "matched_key_number"
+    assert by_raw["0.75"] == "matched_query"
+    assert by_raw["47bp"] == "unsupported"
+
+
+def test_format_debug_dump_reports_classification_and_context_for_every_number():
+    case = _case(query="What's the 5Y ESTR zero rate?")
+    note = _note(
+        thesis="The 5Y ESTR zero rate is 2.11%.",
+        analysis="This is roughly 47bp above the 2Y point, which we estimate from curve shape.",
+        key_numbers=[
+            NumberedClaim(label="5Y zero rate", value=2.11, unit="pct", source_tool_call="call_1")
+        ],
+        trajectory=["create_market_session", "get_zero_rates"],
+    )
+
+    dump = format_debug_dump(case, note)
+
+    assert "case='t'" in dump
+    assert "2 number(s) extracted" in dump
+    assert "'2.11%' (unit=pct) -> matched_key_number" in dump
+    assert "'47bp' (unit=bp) -> unsupported" in dump
+    assert "47bp above the 2Y point" in dump
+
+
+def test_format_debug_dump_handles_no_numbers_found():
+    case = _case(query="What's the 5Y ESTR zero rate?")
+    note = _note(
+        thesis="See the key numbers for the figure.",
+        analysis="No further commentary.",
+        key_numbers=[
+            NumberedClaim(label="5Y zero rate", value=2.11, unit="pct", source_tool_call="call_1")
+        ],
+        trajectory=["create_market_session", "get_zero_rates"],
+    )
+
+    dump = format_debug_dump(case, note)
+
+    assert "0 number(s) extracted" in dump
+    assert "no numbers found in thesis/analysis" in dump

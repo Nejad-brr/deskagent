@@ -173,9 +173,14 @@ benchmark at a fraction of the cost — here's the scorecard.")
 1. **Prompt caching** on the system prompt + tool definitions (they dominate input tokens
    and are identical across iterations). Use the API's cache-control breakpoints; see
    https://docs.claude.com/en/docs/build-with-claude/prompt-caching.
-2. **Budgets** (`core/budget.py`): `max_iterations=12`, `max_output_tokens_per_call=2000`,
-   `max_cost_per_run` (default $0.25) — the loop aborts gracefully with a partial-answer
-   note explaining what was and wasn't computed.
+2. **Budgets** (`core/budget.py`): `max_iterations=12`, `max_output_tokens_per_call=4000`
+   (raised from 2000 after the first eval run, Ticket T9b: the final DeskNote is
+   structurally the largest output of a run, and 2000 only covered intermediate
+   tool-planning turns — it truncated the two steepener `pricing` cases), `max_cost_per_run`
+   (default $0.25) — the loop aborts gracefully with a partial-answer note explaining what
+   was and wasn't computed. A response still truncated at `max_output_tokens_per_call` gets
+   one recovery attempt (redo more concisely, not an identical retry) before the run ends
+   in a clean error (`core/loop.py`).
 3. **Compact tool results.** Tools return *summaries with the numbers that matter*, never
    array dumps. A curve tool returns 8 requested zero rates, not 200 nodes.
 4. **Message Batches API for eval runs** (roughly half-price, async) — evals never run

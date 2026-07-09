@@ -413,6 +413,46 @@ def test_retries_exhausted_returns_clean_error_not_a_crash(monkeypatch):
     assert client.messages.create.call_count == 3
 
 
+# --- 9. max_tokens truncation: one recovery attempt, then both outcomes ----
+
+
+def test_max_tokens_truncation_recovers_with_concise_retry_then_succeeds():
+    registry = ToolRegistry()
+    client = MagicMock()
+    truncated = _message(
+        [_text_block('{"title": "5Y EUR swap rate", "thesis": "trunc')], stop_reason="max_tokens"
+    )
+    client.messages.create.side_effect = [truncated, _message([_text_block(VALID_NOTE_JSON)])]
+    llm_client = LLMClient(client=client)
+
+    result = run("price the steepener", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert client.messages.create.call_count == 2
+    retry_messages = client.messages.create.call_args_list[1].kwargs["messages"]
+    assert "more concise" in retry_messages[-1]["content"]
+
+
+def test_max_tokens_truncation_twice_returns_clean_error_not_a_crash():
+    registry = ToolRegistry()
+    client = MagicMock()
+    truncated_once = _message(
+        [_text_block('{"title": "5Y EUR swap rate", "thesis": "trunc')], stop_reason="max_tokens"
+    )
+    truncated_twice = _message([_text_block('{"title": "still trunc')], stop_reason="max_tokens")
+    client.messages.create.side_effect = [truncated_once, truncated_twice]
+    llm_client = LLMClient(client=client)
+
+    result = run("price the steepener", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "error"
+    assert result.note is None
+    assert result.error is not None
+    assert "max_output_tokens_per_call" in result.error
+    assert client.messages.create.call_count == 2
+
+
 # --- live smoke test (T7 acceptance criterion) ------------------------------
 
 STEEPENER_QUERY = "Price the 5Y CMS 30Y-2Y capped steepener, leverage 4, floor 0%, cap 6%, rho 0.75"

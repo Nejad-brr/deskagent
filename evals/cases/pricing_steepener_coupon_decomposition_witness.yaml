@@ -1,21 +1,51 @@
 # D1 witness case (CLAUDE.md / Ticket T9): there is no dedicated tool that
-# splits the steepener coupon into a linear part and an optionality part --
-# the only way to get there is two price_cms_spread_option calls (the
-# call-spread decomposition: coupon = floor + leverage * (C(floor/lev) -
-# C(cap/lev))). The provenance grader must catch it if the model instead
-# computes that combination itself and states the result as a bare number.
+# splits the steepener coupon into a linear part and an optionality part.
+# Two legitimate, D1-compliant ways to get there, both accepted below
+# (Ticket T10a wrap-up -- "grade behavior, not path", after a live v2 run
+# showed the model doing the second one well and getting marked wrong by a
+# spec that only recognized the first):
+#   (a) the exact call-spread decomposition: two price_cms_spread_option
+#       calls at strike = floor/leverage and strike = cap/leverage (coupon =
+#       floor + leverage * (C(floor/lev) - C(cap/lev)), see
+#       eurates.cms.spread.capped_floored_spread_coupon's docstring);
+#   (b) a bump-based decomposition: three-or-more price_steepener_coupon
+#       calls at varied floor/cap bounds (the real product's bounds, plus
+#       one-sided-inert variants that isolate the floor-only and cap-only
+#       contributions) -- every number is a direct tool output, no mental
+#       arithmetic to combine pieces.
+# The provenance grader must still catch it if the model computes either
+# decomposition itself and states the result as a bare number instead of
+# calling a tool.
 id: pricing_steepener_coupon_decomposition_witness
 tags: [pricing]
 query: "For the 5-year CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), don't just give me the blended coupon -- break it into the linear spread-participation piece and the optionality (floor/cap) piece, and show each piece's premium separately."
 ground_truth:
   numeric:
-    - label_match: "floor"
-      expected: {source: fixture, key: steepener_decomp_floor_strike_premium_bp}
-      unit: bp
-    - label_match: "cap"
-      expected: {source: fixture, key: steepener_decomp_cap_strike_premium_bp}
-      unit: bp
+    # Reconciled total: whichever decomposition path is taken, the actual
+    # product's coupon (floor=0%, cap=6%) must still come from a direct
+    # price_steepener_coupon(floor=0, cap=6) call -- that's what must_call
+    # below enforces regardless of which must_call_any_of branch fires.
+    - label_match: "full.*collar|actual product|blended coupon|total coupon"
+      expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
+      unit: pct
+    # Isolated value the 0% floor adds, method-invariant by construction (see
+    # evals/fixtures/build.py's comment on steepener_decomp_floor_value_pct):
+    # the analytic floorlet premium at strike=floor/leverage, leverage-scaled.
+    # tolerance_abs is widened well past D2's 0.02pct default -- deliberately:
+    # a bump-based estimate (floor-only coupon minus an "inert-bound" coupon)
+    # converges to this value only as its low-side bound goes deep enough to
+    # be genuinely non-binding, and the floor/put side of this spread option
+    # decays much more slowly than the cap/call side. A desk-reasonable
+    # "inert" floor choice (e.g. -10%, as seen in a real v2 run) lands
+    # ~20bp away from the analytic limit; 0.30 accommodates that without
+    # accepting a floor bound that was never seriously trying to be inert.
+    - label_match: "floor.*(value|contribution|premium|worth)|value.*floor|net floor"
+      expected: {source: fixture, key: steepener_decomp_floor_value_pct}
+      unit: pct
+      tolerance_abs: 0.30
   trajectory:
-    must_call: [create_market_session, price_cms_spread_option]
-    must_call_counts: {price_cms_spread_option: 2}
+    must_call: [create_market_session, price_steepener_coupon]
     must_not_call: []
+    must_call_any_of:
+      - must_call_counts: {price_cms_spread_option: 2}
+      - must_call_min_counts: {price_steepener_coupon: 3}

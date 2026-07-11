@@ -85,20 +85,56 @@ class NumericCheck(BaseModel):
         return DEFAULT_TOLERANCE_ABS[self.unit]
 
 
-class TrajectoryCheck(BaseModel):
-    """One `ground_truth.trajectory` block: shape constraints on `DeskNote.tool_trajectory`.
+class TrajectoryAlternative(BaseModel):
+    """One branch of a `must_call_any_of` list (Ticket T10a wrap-up).
 
-    `must_call`: every tool name here must appear at least once.
-    `must_call_counts`: exact call counts for named tools (checked in addition
-    to, not instead of, `must_call`).
-    `must_not_call`: none of these tool names may appear at all.
+    Same shape as `TrajectoryCheck`'s must-call fields, minus `must_not_call`
+    (that stays a single top-level constraint shared by every branch -- a
+    case wanting a different forbidden-tool set per branch doesn't exist yet,
+    so this isn't duplicated here). `must_call_min_counts` is "at least N",
+    as opposed to `must_call_counts`'s exact-N -- needed for a case that
+    accepts "the tool was called several times with varied arguments" without
+    pinning the exact count.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     must_call: list[str] = Field(default_factory=list)
     must_call_counts: dict[str, int] = Field(default_factory=dict)
+    must_call_min_counts: dict[str, int] = Field(default_factory=dict)
+
+
+class TrajectoryCheck(BaseModel):
+    """One `ground_truth.trajectory` block: shape constraints on `DeskNote.tool_trajectory`.
+
+    `must_call`: every tool name here must appear at least once.
+    `must_call_counts`: exact call counts for named tools (checked in addition
+    to, not instead of, `must_call`).
+    `must_call_min_counts`: "at least N" call counts (also in addition to
+    `must_call`) -- Ticket T10a, for a tool that's legitimately called a
+    variable number of times.
+    `must_not_call`: none of these tool names may appear at all.
+    `must_call_any_of`: a case may legitimately be solved by more than one
+    distinct tool-call shape (Ticket T10a, `pricing_steepener_coupon_decomposition_witness` --
+    "grade behavior, not path": a decomposition via two `price_cms_spread_option`
+    calls at the floor/cap strikes is as valid as a decomposition via three-plus
+    `price_steepener_coupon` calls at varied floor/cap bounds). When non-empty,
+    at least one `TrajectoryAlternative` in the list must have all of its own
+    must_call/must_call_counts/must_call_min_counts satisfied; this is graded
+    as one pass/fail check (not one check per alternative) so a case with N
+    alternatives doesn't get an outsized vote in the overall trajectory score.
+    Every other field on this class (`must_call`, `must_call_counts`,
+    `must_call_min_counts`, `must_not_call`) is still checked unconditionally
+    alongside the alternatives, not replaced by them.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    must_call: list[str] = Field(default_factory=list)
+    must_call_counts: dict[str, int] = Field(default_factory=dict)
+    must_call_min_counts: dict[str, int] = Field(default_factory=dict)
     must_not_call: list[str] = Field(default_factory=list)
+    must_call_any_of: list[TrajectoryAlternative] = Field(default_factory=list)
 
 
 class QualitativeCheck(BaseModel):

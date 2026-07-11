@@ -29,12 +29,21 @@ this is a regex over free-form model prose, not a parser):
   disqualifies a bare match now, ticket T9c (an audit of real traces found
   "CMS30"/"CMS2" leaking a bare "30"/"2" past the tenor-only check). It
   also excludes when the match falls inside a whole `YYYY-MM-DD` ISO date
-  token (all three components excluded, not just the year) or inside an
-  "a:b" colon-ratio composite ("roughly 1:1.88 ratio" -- a derived
+  token (all three components excluded, not just the year), inside a
+  prose "D Mon YYYY" date (e.g. "3 Jul 2026", this repo's valuation-date
+  convention -- day and year both excluded, ticket T10a wrap-up), or inside
+  an "a:b" colon-ratio composite ("roughly 1:1.88 ratio" -- a derived
   comparison, not two independent quantities; both sides excluded as a
   unit). A standalone 4-digit number that merely looks like a year but
-  isn't part of an ISO date (e.g. "the year 2026") is NOT excluded and
-  must be independently supported.
+  isn't part of a recognized date token (e.g. "the year 2026") is NOT
+  excluded and must be independently supported.
+- A numeric range glued directly onto "year(s)" ("years 5-7", "5-7 years",
+  hyphen or en-dash, ticket T10a wrap-up) is excluded as a unit, both sides
+  -- one derived range, not two independent quantities. Without this, the
+  bare-number regex reads the hyphen of "5-7" as the second number's minus
+  sign ("5" and "-7" as two separate bare numbers) rather than a range.
+  Scoped to a "year(s)" anchor; a hyphenated number pair without one is not
+  excluded.
 - Markdown ordered-list markers ("1. ", "2) ") are excluded only when the
   digits are the first non-whitespace content on their line; a list marker
   embedded mid-sentence is not recognized as such.
@@ -109,6 +118,30 @@ _LIST_MARKER_TAIL_RE = re.compile(r"[.)]\s")
 #: "a:b" colon-ratio composite ("1:1.88") -- a single derived comparison, not
 #: two independent quantities (Ticket T9c item 1b).
 _RATIO_COMPOSITE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?\b")
+#: Prose date "3 Jul 2026" (this repo's valuation-date convention, e.g.
+#: DeskNote prose's "as of 3 Jul 2026" / "Valuation date: 3 Jul 2026") --
+#: excludes both the day and the year, same treatment as an ISO date (Ticket
+#: T10a wrap-up, item 3). A standalone 4-digit year with no adjacent day+month
+#: is deliberately NOT covered here (see this module's docstring: "the year
+#: 2026" alone must still be independently supported -- only a full date
+#: token is a date, not a number).
+_MONTH_ABBR_RE = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+_PROSE_DATE_RE = re.compile(rf"\b\d{{1,2}}\s+{_MONTH_ABBR_RE}\.?\s+\d{{4}}\b", re.IGNORECASE)
+#: A numeric range glued directly onto "year(s)" ("years 5-7", "5-7 years",
+#: en-dash or hyphen) -- one derived range, not two independent quantities
+#: (Ticket T10a wrap-up, item 3). Without this, the bare-number extractor
+#: reads the hyphen of "5-7" as the second number's minus sign ("5" and
+#: "-7"), same failure mode the colon-ratio composite check above targets for
+#: "1:1.88". Scoped to a "year(s)" anchor on either side, not bare "N-M"
+#: anywhere -- a hyphenated number pair with no tenor context (e.g. a genuine
+#: negative range) is not what was observed and stays in scope for D1.
+_YEAR_RANGE_RE = re.compile(
+    r"""
+    \byears?\s+-?\d+(?:\.\d+)?\s?[-–]\s?-?\d+(?:\.\d+)?\b
+  | \b-?\d+(?:\.\d+)?\s?[-–]\s?-?\d+(?:\.\d+)?\s+years?\b
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
 
 _UNIT_BY_GROUP = {"eur": "eur", "pct": "pct", "bp": "bp", "mult": "ratio", "bare": "ratio"}
 
@@ -158,7 +191,9 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     See this module's docstring for the extraction rules and their known limitations.
     """
     date_spans = [m.span() for m in _ISO_DATE_RE.finditer(text)]
+    date_spans += [m.span() for m in _PROSE_DATE_RE.finditer(text)]
     ratio_spans = [m.span() for m in _RATIO_COMPOSITE_RE.finditer(text)]
+    ratio_spans += [m.span() for m in _YEAR_RANGE_RE.finditer(text)]
 
     results: list[ExtractedNumber] = []
     for match in _NUMBER_RE.finditer(text):
@@ -189,11 +224,27 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     return results
 
 
-#: A number's provenance classification (Ticket T9b P2 instrumentation).
-#: "matched_key_number": restates a note.key_numbers value (within rounding).
+#: A number's provenance classification (Ticket T9b P2 instrumentation; "matched_assumption"
+#: added Ticket T10a for the system_v2.md assumption convention -- see classify_numbers).
+#: "matched_key_number": restates a note.key_numbers value with a real source_tool_call.
+#: "matched_assumption": restates a note.key_numbers value whose source_tool_call is the
+#:   literal sentinel "assumption" (system_v2.md's C1 fix: an assumed default, e.g. an
+#:   unspecified leverage/floor/cap/notional/rho, registered with no real tool call behind
+#:   it because none exists -- still a supported number, not a D1 violation, but tagged
+#:   separately so a human reading --provenance-debug can tell "sourced from a tool" apart
+#:   from "sourced from a documented assumption").
 #: "matched_query": restates a number given in the case's own query instead.
-#: "unsupported": neither -- a D1 violation.
-Classification = str  # Literal["matched_key_number", "matched_query", "unsupported"]
+#: "unsupported": none of the above -- a D1 violation.
+Classification = (
+    str  # Literal["matched_key_number", "matched_assumption", "matched_query", "unsupported"]
+)
+
+#: Sentinel `NumberedClaim.source_tool_call` value for an assumed default with no real
+#: tool call behind it (system_v2.md's Assumption policy). Recognized here so
+#: classify_numbers can report "matched_assumption" instead of lumping it into
+#: "matched_key_number" -- the two mean different things even though both count as
+#: supported for grade_provenance's score/pass computation.
+ASSUMPTION_SOURCE_TOOL_CALL = "assumption"
 
 
 #: 1 pct == 100 bp -- fixed conversion factor for the pct/bp equivalence
@@ -268,18 +319,33 @@ def classify_numbers(
     inspectable so `--provenance-debug` (evals/run.py) and `grade_provenance`
     itself share one implementation instead of two copies that could drift.
     Checks `note.key_numbers` before `case.query` so a number that happens to
-    appear in both is reported as the more informative "matched_key_number".
-    The unit-agnostic bare-number pass (`_matches_any`'s `allow_bare_any_unit`,
-    Ticket T9c item 2a) is only enabled for `key_numbers` -- a bare query
-    number's unit is never ambiguous the way a stripped-down table cell's is.
+    appear in both is reported as the more informative "matched_key_number"
+    (or "matched_assumption"). Within `key_numbers`, real tool-sourced claims
+    are checked before assumption-sourced ones (Ticket T10a): a value that
+    happens to coincide with both is reported as the more informative
+    "matched_key_number" rather than "matched_assumption". The unit-agnostic
+    bare-number pass (`_matches_any`'s `allow_bare_any_unit`, Ticket T9c item
+    2a) is only enabled for `key_numbers` -- a bare query number's unit is
+    never ambiguous the way a stripped-down table cell's is.
     """
-    key_numbers_universe = [(c.value, c.unit) for c in note.key_numbers]
+    tool_sourced_universe = [
+        (c.value, c.unit)
+        for c in note.key_numbers
+        if c.source_tool_call != ASSUMPTION_SOURCE_TOOL_CALL
+    ]
+    assumption_universe = [
+        (c.value, c.unit)
+        for c in note.key_numbers
+        if c.source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL
+    ]
     query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
 
     classified = []
     for number in extract_numbers(f"{note.thesis}\n\n{note.analysis}"):
-        if _matches_any(number, key_numbers_universe, allow_bare_any_unit=True):
+        if _matches_any(number, tool_sourced_universe, allow_bare_any_unit=True):
             classification = "matched_key_number"
+        elif _matches_any(number, assumption_universe, allow_bare_any_unit=True):
+            classification = "matched_assumption"
         elif _matches_any(number, query_universe):
             classification = "matched_query"
         else:
@@ -325,8 +391,8 @@ def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
 
     Lists every number `extract_numbers` finds in `note.thesis` +
     `note.analysis`, its inferred unit, its classification
-    (matched_key_number / matched_query / unsupported), and the surrounding
-    text -- so a human can audit real D1 violations vs. regex-extraction
+    (matched_key_number / matched_assumption / matched_query / unsupported),
+    and the surrounding text -- so a human can audit real D1 violations vs. regex-extraction
     artifacts (tenor shorthand slipping through, a dropped "%" sign, ...)
     before deciding whether to fix the regex, the D1 rule, or the system
     prompt. Deliberately not machine-parsed elsewhere -- this is for reading,
@@ -349,7 +415,12 @@ def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
 #: pricing_steepener_reference_demo, and pricing_steepener_coupon_decomposition_witness
 #: after the item 1/2 fixes above landed (evals/runs/20260709T151356Z). These are D1
 #: doing its job, not grader bugs -- BLUEPRINT.md/CLAUDE.md's cue to fix the *prompt*
-#: (Ticket T10), not extraction/matching here:
+#: (Ticket T10), not extraction/matching here. Ticket T10a (system_v2.md) is that prompt
+#: fix for items 1/2/3/4 below (prompts/CHANGELOG.md has the mapping); this grader's half
+#: of items 1/2 is the "matched_assumption" classification and ASSUMPTION_SOURCE_TOOL_CALL
+#: above, which only *recognizes* a claim the model chooses to register -- whether v2
+#: actually gets the model to register more of them is an empirical eval question, not
+#: something this grader can force, and is exactly what the T10a scorecard measures:
 #:
 #: 1. Assumed defaults restated in prose but never registered as a key_numbers claim
 #:    or given in the query -- e.g. pricing_steepener_reference_demo's query never

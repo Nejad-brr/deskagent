@@ -178,6 +178,24 @@ def build_fixtures() -> dict[str, float]:
     coupon = capped_floored_spread_coupon(m30, m2, rho=0.75, leverage=4.0, floor=0.0, cap=0.06)
     values["steepener_5y_lev4_floor0_cap6_rho75_coupon_pct"] = coupon * 100
 
+    # Isolated value of the 0%-floor optionality, decomposition-method-invariant
+    # (Ticket T10a wrap-up, pricing_steepener_coupon_decomposition_witness): the
+    # leverage-scaled premium of the floorlet at the floor strike (floor/leverage
+    # = 0%), i.e. E[(CMS2 - CMS30)^+] priced as a receiver/floor leg
+    # (`spread_option_copula(..., payer=False)`), not a caplet -- this is the
+    # closed-form "true" value the floor adds, independent of any inert
+    # floor/cap bound a bump-based decomposition (price_steepener_coupon at
+    # varied floor/cap) would need to approximate it with. A bump estimate
+    # (floor-only coupon minus an "unconstrained" coupon at a very negative
+    # floor / very high cap) converges to this value only as its low-side
+    # bound goes deep enough to be genuinely non-binding -- the floor/put side
+    # of this spread option decays much more slowly than the cap/call side, so
+    # a desk-reasonable "inert" choice like floor=-10% is NOT yet deep enough
+    # (converges within ~2bp only past roughly floor=-100%). The case's
+    # tolerance for this check is widened accordingly; see its YAML comment.
+    floor_premium = spread_option_copula(m30, m2, 0.75, 0.0, payer=False)
+    values["steepener_decomp_floor_value_pct"] = 4.0 * floor_premium * 100
+
     return values
 
 

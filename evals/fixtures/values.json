@@ -46,6 +46,7 @@
     "spread_option_5y_strike1p5_rho75_copula_premium_bp": 21.72300334909381,
     "steepener_5y_lev4_floor0_cap6_rho75_coupon_pct": 2.445563273520069,
     "steepener_decomp_cap_strike_premium_bp": 21.72300334909381,
-    "steepener_decomp_floor_strike_premium_bp": 82.86208518709554
+    "steepener_decomp_floor_strike_premium_bp": 82.86208518709554,
+    "steepener_decomp_floor_value_pct": 1.6348414959283604
   }
 }

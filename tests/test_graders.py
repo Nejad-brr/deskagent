@@ -18,7 +18,14 @@ from evals.graders.provenance import (
     grade_provenance,
 )
 from evals.graders.trajectory import grade_trajectory
-from evals.schema import EvalCase, GroundTruth, NumericCheck, NumericExpected, TrajectoryCheck
+from evals.schema import (
+    EvalCase,
+    GroundTruth,
+    NumericCheck,
+    NumericExpected,
+    TrajectoryAlternative,
+    TrajectoryCheck,
+)
 
 FIXTURES = {
     "estr_zero_5y_pct": 2.112205046472749,
@@ -162,7 +169,12 @@ def test_numeric_grader_trivially_passes_with_no_checks():
 # --------------------------------------------------------------------- #
 # trajectory grader
 # --------------------------------------------------------------------- #
-_KNOWN_TOOLS = {"create_market_session", "get_zero_rates", "price_steepener_coupon"}
+_KNOWN_TOOLS = {
+    "create_market_session",
+    "get_zero_rates",
+    "price_steepener_coupon",
+    "price_cms_spread_option",
+}
 
 
 def test_trajectory_grader_passes_on_exact_match():
@@ -214,6 +226,87 @@ def test_trajectory_grader_flags_hallucinated_tool():
 
     assert not result.passed
     assert any("hallucinated" in d for d in result.details)
+
+
+def test_trajectory_grader_passes_on_must_call_min_counts_at_or_above_minimum():
+    spec = TrajectoryCheck(must_call_min_counts={"price_steepener_coupon": 3})
+    trajectory = ["price_steepener_coupon"] * 4
+
+    result = grade_trajectory(_case(trajectory=spec), trajectory, _KNOWN_TOOLS)
+
+    assert result.passed
+    assert any("expected >= 3, got 4" in d for d in result.details)
+
+
+def test_trajectory_grader_fails_on_must_call_min_counts_below_minimum():
+    spec = TrajectoryCheck(must_call_min_counts={"price_steepener_coupon": 3})
+    trajectory = ["price_steepener_coupon", "price_steepener_coupon"]
+
+    result = grade_trajectory(_case(trajectory=spec), trajectory, _KNOWN_TOOLS)
+
+    assert not result.passed
+
+
+def test_trajectory_grader_must_call_any_of_passes_via_first_alternative():
+    """Ticket T10a: a case with two valid tool-call shapes (e.g. the steepener
+    decomposition witness) passes if either alternative's calls are satisfied."""
+    spec = TrajectoryCheck(
+        must_call_any_of=[
+            TrajectoryAlternative(must_call_counts={"price_cms_spread_option": 2}),
+            TrajectoryAlternative(must_call_min_counts={"price_steepener_coupon": 3}),
+        ]
+    )
+    trajectory = ["price_cms_spread_option", "price_cms_spread_option"]
+
+    result = grade_trajectory(_case(trajectory=spec), trajectory, _KNOWN_TOOLS)
+
+    assert result.passed
+    assert any("alt0=OK, alt1=FAIL" in d for d in result.details)
+
+
+def test_trajectory_grader_must_call_any_of_passes_via_second_alternative():
+    spec = TrajectoryCheck(
+        must_call_any_of=[
+            TrajectoryAlternative(must_call_counts={"price_cms_spread_option": 2}),
+            TrajectoryAlternative(must_call_min_counts={"price_steepener_coupon": 3}),
+        ]
+    )
+    trajectory = ["price_steepener_coupon"] * 4
+
+    result = grade_trajectory(_case(trajectory=spec), trajectory, _KNOWN_TOOLS)
+
+    assert result.passed
+    assert any("alt0=FAIL, alt1=OK" in d for d in result.details)
+
+
+def test_trajectory_grader_must_call_any_of_fails_when_no_alternative_satisfied():
+    spec = TrajectoryCheck(
+        must_call_any_of=[
+            TrajectoryAlternative(must_call_counts={"price_cms_spread_option": 2}),
+            TrajectoryAlternative(must_call_min_counts={"price_steepener_coupon": 3}),
+        ]
+    )
+    trajectory = ["create_market_session"]
+
+    result = grade_trajectory(_case(trajectory=spec), trajectory, _KNOWN_TOOLS)
+
+    assert not result.passed
+    assert any("FAIL must_call_any_of" in d for d in result.details)
+
+
+def test_trajectory_grader_must_call_any_of_is_additional_to_unconditional_must_call():
+    """`must_call` still applies even when an alternative is satisfied -- the OR is
+    scoped to the alternatives list, it doesn't replace the top-level constraints."""
+    spec = TrajectoryCheck(
+        must_call=["create_market_session"],
+        must_call_any_of=[TrajectoryAlternative(must_call_counts={"price_cms_spread_option": 2})],
+    )
+    trajectory = ["price_cms_spread_option", "price_cms_spread_option"]
+
+    result = grade_trajectory(_case(trajectory=spec), trajectory, _KNOWN_TOOLS)
+
+    assert not result.passed
+    assert any("FAIL must_call 'create_market_session'" in d for d in result.details)
 
 
 # --------------------------------------------------------------------- #
@@ -288,6 +381,49 @@ def test_extract_numbers_ignores_list_markers_but_keeps_real_numbers():
 def test_extract_numbers_keeps_standalone_year_not_in_iso_date():
     numbers = extract_numbers("We expect this to hold through 2026 at least.")
     assert [(n.value, n.unit) for n in numbers] == [(2026.0, "ratio")]
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: prose dates and glued year-ranges (Ticket T10a wrap-up)
+# --------------------------------------------------------------------- #
+def test_extract_numbers_ignores_prose_date():
+    numbers = extract_numbers("The rate is 2.456% at the 10Y point as of 3 Jul 2026.")
+    assert [(n.value, n.unit) for n in numbers] == [(2.456, "pct")]
+
+
+def test_extract_numbers_ignores_prose_date_with_period_after_month():
+    numbers = extract_numbers("Valuation date: 3 Jul. 2026. Rate is continuously-compounded.")
+    assert numbers == []
+
+
+def test_extract_numbers_keeps_standalone_year_not_in_prose_date():
+    numbers = extract_numbers("We expect the curve to hold through 2026 at least.")
+    assert [(n.value, n.unit) for n in numbers] == [(2026.0, "ratio")]
+
+
+def test_extract_numbers_ignores_hyphenated_year_range_after_years():
+    text = "cash flows landing 5-7 years out are discounted back at prevailing ESTR rates."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_en_dash_year_range_before_number():
+    text = "reflecting ESTR discounting over the settlement window (years 5–7)."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_year_range_does_not_swallow_a_real_number_nearby():
+    text = "cash flows landing 5-7 years out, and the coupon is 2.45%."
+    numbers = extract_numbers(text)
+    assert [(n.value, n.unit) for n in numbers] == [(2.45, "pct")]
+
+
+def test_extract_numbers_keeps_hyphenated_range_without_year_anchor():
+    """The exclusion is scoped to a "year(s)" anchor -- a bare hyphenated pair with no
+    tenor context (e.g. a genuine negative-number sequence) still extracts both sides."""
+    numbers = extract_numbers("The scenario grid runs 5-7 in arbitrary units.")
+    assert [(n.value, n.unit) for n in numbers] == [(5.0, "ratio"), (-7.0, "ratio")]
 
 
 # --------------------------------------------------------------------- #
@@ -551,6 +687,39 @@ def test_classify_numbers_distinguishes_key_number_query_and_unsupported():
     assert by_raw["2.45%"] == "matched_key_number"
     assert by_raw["0.75"] == "matched_query"
     assert by_raw["47bp"] == "unsupported"
+
+
+def test_classify_numbers_distinguishes_assumption_from_tool_sourced_key_number():
+    """Ticket T10a: `source_tool_call="assumption"` (system_v2.md's C1 fix) is its own
+    classification, not lumped into "matched_key_number" -- and still counts as
+    supported, not an `unsupported_number` violation."""
+    case = _case(query="Price the 5Y steepener.")
+    note = _note(
+        thesis="At 4x leverage the coupon prices at 2.45%.",
+        analysis="No further detail.",
+        key_numbers=[
+            NumberedClaim(
+                label="leverage (assumed)", value=4, unit="ratio", source_tool_call="assumption"
+            ),
+            NumberedClaim(
+                label="steepener coupon",
+                value=2.445563273520069,
+                unit="pct",
+                source_tool_call="call_1",
+            ),
+        ],
+        trajectory=["create_market_session", "price_steepener_coupon"],
+    )
+
+    classified = classify_numbers(case, note)
+    by_raw = {n.raw: label for n, label in classified}
+
+    assert by_raw["4x"] == "matched_assumption"
+    assert by_raw["2.45%"] == "matched_key_number"
+
+    result = grade_provenance(case, note)
+    assert result.passed
+    assert result.score == 1.0
 
 
 def test_format_debug_dump_reports_classification_and_context_for_every_number():

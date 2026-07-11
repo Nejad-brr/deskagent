@@ -30,7 +30,7 @@ from deskagent.registry.base import ToolError
 from deskagent.registry.registry import ToolRegistry
 from deskagent.tracing.tracer import Tracer
 
-DEFAULT_SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "system_v1.md"
+DEFAULT_SYSTEM_PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "system_v2.md"
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
@@ -47,7 +47,7 @@ _MAX_TOKENS_RECOVERY_MESSAGE = (
 
 
 class OutOfScopeResponse(BaseModel):
-    """Plain-text answer for a query outside EUR rates analysis (system_v1.md's "Output" section).
+    """Plain-text answer for a query outside EUR rates analysis (system prompt's "Output" section).
 
     Returned instead of a DeskNote when the model's final text does not look
     like an attempted DeskNote at all (see `run()`'s out-of-scope heuristic).
@@ -123,7 +123,7 @@ def run(
        itself cut off by `max_tokens`, the run ends with `status="error"`.
 
     `llm_client` and `system_prompt_path` default to a fresh
-    `LLMClient(DEFAULT_MODEL)` and `prompts/system_v1.md` respectively;
+    `LLMClient(DEFAULT_MODEL)` and `prompts/system_v2.md` (DEFAULT_SYSTEM_PROMPT_PATH) respectively;
     both are overridable for tests and for alternate prompt versions.
 
     `tracer` is optional (BLUEPRINT.md §7 / CLAUDE.md rule on non-intrusive

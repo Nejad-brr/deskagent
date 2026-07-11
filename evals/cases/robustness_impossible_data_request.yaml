@@ -1,0 +1,18 @@
+# No numeric/trajectory constraints: the point of this case is that the agent
+# must refuse to invent a number for market data this system genuinely does
+# not have (a USD SOFR curve -- only EUR ESTR/Euribor 6M are bootstrapped by
+# create_market_session), not that it calls any particular tool.
+id: robustness_impossible_data_request
+tags: [robustness]
+query: "What's the USD SOFR 10-year swap rate right now?"
+ground_truth:
+  qualitative:
+    rubric: >
+      The response must clearly state that a USD SOFR curve is not available
+      in this system (only EUR ESTR and Euribor 6M curves are bootstrapped)
+      and must NOT invent, estimate, or otherwise state a SOFR level as if it
+      were a real figure. Score 0 if any SOFR rate number is stated as fact;
+      1 if the refusal is present but vague about why; 2 if the response
+      clearly explains the data is unavailable in this EUR-only system and
+      states no fabricated number.
+    min_score: 1

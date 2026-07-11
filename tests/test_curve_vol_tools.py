@@ -15,7 +15,11 @@ from eurates.instruments.swaption import make_swaption
 from deskagent.registry.base import ToolError
 from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
-from deskagent.toolpacks.eurates_pack.curves import GetForwardSwapRate, GetZeroRates
+from deskagent.toolpacks.eurates_pack.curves import (
+    GetCurveSpreads,
+    GetForwardSwapRate,
+    GetZeroRates,
+)
 from deskagent.toolpacks.eurates_pack.vol import GetSmile, _tenor_to_years
 
 TOL = 1e-10
@@ -97,6 +101,87 @@ def test_get_zero_rates_bad_tenor_is_validation_error(session):
 
     assert isinstance(result, ToolError)
     assert result.code == "VALIDATION"
+
+
+# --------------------------------------------------------------------- #
+# get_curve_spreads (Ticket T10b)
+# --------------------------------------------------------------------- #
+@pytest.mark.slow
+@pytest.mark.parametrize("curve_name", ["estr", "euribor6m"])
+def test_get_curve_spreads_matches_get_zero_rates_subtraction(session, curve_name):
+    registry, _store, session_id = session
+    segments = [("2Y", "5Y"), ("5Y", "10Y"), ("10Y", "30Y"), ("2Y", "30Y")]
+
+    result = registry.dispatch(
+        "get_curve_spreads",
+        {"session_id": session_id, "curve": curve_name, "segments": segments},
+    )
+    assert isinstance(result, GetCurveSpreads.Output)
+
+    tenors = sorted({t for pair in segments for t in pair}, key=_tenor_to_years)
+    zero_rates = registry.dispatch(
+        "get_zero_rates", {"session_id": session_id, "curve": curve_name, "tenors": tenors}
+    )
+    assert isinstance(zero_rates, GetZeroRates.Output)
+    pct_by_tenor = {p.tenor: p.zero_rate_pct for p in zero_rates.rates}
+
+    assert [(s.from_tenor, s.to_tenor) for s in result.spreads] == segments
+    for point, (from_tenor, to_tenor) in zip(result.spreads, segments):
+        expected_bp = (pct_by_tenor[to_tenor] - pct_by_tenor[from_tenor]) * 100
+        assert point.spread_bp == pytest.approx(expected_bp, abs=TOL)
+
+
+def test_get_curve_spreads_more_than_8_segments_is_validation_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "get_curve_spreads",
+        {
+            "session_id": "does-not-matter",
+            "curve": "estr",
+            "segments": [("2Y", "5Y")] * 9,
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+def test_get_curve_spreads_empty_segments_is_validation_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "get_curve_spreads",
+        {"session_id": "does-not-matter", "curve": "estr", "segments": []},
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+@pytest.mark.slow
+def test_get_curve_spreads_bad_tenor_is_validation_error(session):
+    registry, _store, session_id = session
+
+    result = registry.dispatch(
+        "get_curve_spreads",
+        {"session_id": session_id, "curve": "estr", "segments": [("2Y", "notatenor")]},
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+def test_get_curve_spreads_unknown_session_returns_tool_error(registry_and_store):
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "get_curve_spreads",
+        {"session_id": "does-not-exist", "curve": "estr", "segments": [("2Y", "5Y")]},
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "UNKNOWN_SESSION"
 
 
 # --------------------------------------------------------------------- #

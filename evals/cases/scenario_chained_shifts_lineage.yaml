@@ -1,0 +1,17 @@
+# Chained scenarios (BLUEPRINT §6.2): a second run_curve_scenario call derived
+# from the first scenario's own session_id, not from the base session.
+id: scenario_chained_shifts_lineage
+tags: [scenario]
+query: "Starting from a fresh session, bump the ESTR 2Y point up 10bp. Then, from that scenario (not from the original session), bump the ESTR 10Y point down 10bp. What are the ESTR 2Y and 10Y zero rates after both shifts have been applied?"
+ground_truth:
+  numeric:
+    - label_match: "2y"
+      expected: {source: fixture, key: scn_chained_estr_zero_2y_pct}
+      unit: pct
+    - label_match: "10y"
+      expected: {source: fixture, key: scn_chained_estr_zero_10y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario, get_zero_rates]
+    must_call_counts: {run_curve_scenario: 2}
+    must_not_call: []

@@ -1,0 +1,15 @@
+id: scenario_vol_bump_atm_vol_shift
+tags: [scenario]
+query: "Bump the whole curve up 10bp and also bump implied vol by 15bp. What's the resulting ATM normal vol on the 5-into-10 node, and how does it compare to today's?"
+ground_truth:
+  numeric:
+    - label_match: "today|current|base"
+      expected: {source: fixture, key: smile_5y10y_atm_normal_vol_bp}
+      unit: bp
+    - label_match: "scenario|after|bumped|new"
+      expected: {source: fixture, key: scn_vol_bump15_5y10y_atm_normal_vol_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario, get_smile]
+    must_call_counts: {get_smile: 2}
+    must_not_call: []

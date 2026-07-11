@@ -1,0 +1,12 @@
+id: rv_carry_rolldown_short_horizon_2y
+tags: [rv]
+query: "What's the carry and roll-down on the Euribor 6M 2-year point over just a 1-month horizon?"
+ground_truth:
+  numeric:
+    - label_match: "total|carry.*roll|roll.*carry"
+      expected: {source: fixture, key: carry_euribor6m_2y_1m_total_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, compute_carry_rolldown]
+    must_call_counts: {compute_carry_rolldown: 1}
+    must_not_call: []

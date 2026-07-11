@@ -1,0 +1,13 @@
+id: risk_swap_dv01_explicit_pillars_estr_ois
+tags: [risk]
+query: "For a 10-year ESTR OIS (EUR 10,000,000 notional), give me the key-rate DV01 at just the 5Y and 10Y pillars explicitly -- don't run the whole ladder."
+ground_truth:
+  numeric:
+    - label_match: "10y"
+      expected: {source: fixture, key: swap_estr_10y_ois_krd_own_pillar_eur}
+      unit: eur
+      tolerance_abs: 50.0
+  trajectory:
+    must_call: [create_market_session, compute_key_rate_dv01]
+    must_call_counts: {compute_key_rate_dv01: 1}
+    must_not_call: []

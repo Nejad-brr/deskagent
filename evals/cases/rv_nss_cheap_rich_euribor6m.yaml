@@ -1,0 +1,12 @@
+id: rv_nss_cheap_rich_euribor6m
+tags: [rv]
+query: "Same relative-value read, but on the Euribor 6M curve this time: is the 10Y point cheap or rich versus a smooth NSS fit, and by how much?"
+ground_truth:
+  numeric:
+    - label_match: "10y"
+      expected: {source: fixture, key: nss_euribor6m_10y_residual_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, analyze_rv_curve]
+    must_call_counts: {analyze_rv_curve: 1}
+    must_not_call: []

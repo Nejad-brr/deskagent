@@ -157,12 +157,26 @@ def test_load_cases_duplicate_id_raises(tmp_path):
 # --------------------------------------------------------------------- #
 # The 10 committed T9 cases
 # --------------------------------------------------------------------- #
-def test_committed_cases_all_load_and_split_5_5():
+def test_committed_cases_all_load_and_split_by_tag():
+    # Ticket T9 authored the original 10 lookup/pricing cases; Ticket T10b
+    # added the full ~30-case portfolio of BLUEPRINT.md §6.2's remaining
+    # categories (scenario/risk/rv/robustness/adversarial). Counts below
+    # match the committed portfolio as of T10b, not the §6.2 target exactly
+    # (e.g. scenario has 8, matching the ticket's own breakdown).
     cases = load_cases(CASES_DIR)
-    assert len(cases) == 10
+    assert len(cases) == 36
 
-    lookup = [c for c in cases if "lookup" in c.tags]
-    pricing = [c for c in cases if "pricing" in c.tags]
-    assert len(lookup) == 5
-    assert len(pricing) == 5
-    assert len({c.id for c in cases}) == 10  # all ids unique
+    by_tag = {
+        "lookup": 5,
+        "pricing": 5,
+        "scenario": 8,
+        "risk": 5,
+        "rv": 5,
+        "robustness": 5,
+        "adversarial": 3,
+    }
+    for tag, expected_count in by_tag.items():
+        matching = [c for c in cases if tag in c.tags]
+        assert len(matching) == expected_count, tag
+
+    assert len({c.id for c in cases}) == len(cases)  # all ids unique

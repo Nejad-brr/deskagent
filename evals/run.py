@@ -4,11 +4,23 @@ Loads cases (by tags or explicit ids), executes each one through the agent
 loop, grades the resulting DeskNote with the deterministic graders
 (evals/graders/), and writes a per-run scorecard.
 
-Execution is a swappable strategy (`ExecuteCaseFn`): Ticket T9 only
-implements `execute_case_live` (one interactive `core.loop.run()` call per
-case, mirroring `deskagent ask`); the Message Batches API mode is Ticket
-T10's job (BLUEPRINT.md §3.4 point 4) and plugs in as a second function of
-the same shape, not a rewrite of `run_cases`.
+Execution is a swappable strategy (`ExecuteCaseFn`): Ticket T9 implemented
+`execute_case_live` (one interactive `core.loop.run()` call per case,
+mirroring `deskagent ask`). Ticket T10b adds `execute_case_batch` for
+BLUEPRINT.md §3.4 point 4's "batch mode" -- but NOT via the real Message
+Batches API: that API is a single-turn, submit-and-poll request/response
+shape, and the agent loop is multi-turn (tool_use round-trips, a variable
+number of Messages API calls per case depending on how many tools the model
+decides to call). There is no way to express "call this tool, see the
+result, decide the next call" inside one Batches API request. So
+`execute_case_batch` is a bounded worker-pool of ordinary, interactive
+`execute_case_live` calls run concurrently (`concurrent.futures.ThreadPoolExecutor`,
+default 4 workers) -- "batch mode" v1 means "run the cases in parallel", not
+"submit them to the Batches API". This is documented here rather than forced,
+because bending the agent loop's architecture to fit a single-turn API would
+be a worse trade than being honest about the mismatch (CLAUDE.md's
+scope-discipline rule). The rubric grader (evals/graders/rubric.py), by
+contrast, genuinely IS single-turn, and uses the real Batches API directly.
 
 CLAUDE.md rule 3 / this ticket's scope (item 7): this module is never
 invoked in live mode by an automated agent -- only `--dry-run` (load +
@@ -29,6 +41,7 @@ from __future__ import annotations
 import json
 import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,12 +60,17 @@ from deskagent.tracing.tracer import Tracer
 from evals.fixtures.build import VALUES_PATH
 from evals.graders import (
     GraderResult,
+    RubricBatchClient,
+    RubricRequest,
     format_debug_dump,
     grade_numeric,
     grade_provenance,
+    grade_rubric_batch,
     grade_trajectory,
 )
 from evals.schema import EvalCase, load_cases
+
+DEFAULT_BATCH_WORKERS = 4
 
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
 
@@ -105,6 +123,49 @@ def execute_case_live(
     return ExecutionOutcome(result=result, known_tools=known_tools, duration_ms=duration_ms)
 
 
+def execute_case_batch(
+    cases: list[EvalCase],
+    model: str,
+    runs_dir: Path,
+    budget: Budget,
+    *,
+    workers: int = DEFAULT_BATCH_WORKERS,
+) -> dict[str, ExecutionOutcome]:
+    """ "Batch mode" v1 (Ticket T10b): run every case in `cases` concurrently.
+
+    NOT the Message Batches API -- see this module's docstring for why the
+    multi-turn agent loop can't use it. Each case still goes through
+    `execute_case_live` (its own independent `core.loop.run()` call, its own
+    trace file, its own fresh session/registry), just dispatched to a
+    `ThreadPoolExecutor` of `workers` threads instead of run one at a time.
+    `LLMClient`/`anthropic.Anthropic` are safe to use concurrently from
+    multiple threads (the underlying `httpx` client is), so no locking is
+    needed beyond each case's own independent state.
+
+    `workers` bounds concurrent API calls to stay within Anthropic's rate
+    limits and this project's own cost-consciousness (CLAUDE.md rule 10) --
+    3-4 is the ticket's own suggested range; higher risks 429s that
+    `LLMClient`'s retry-with-backoff would then have to absorb across every
+    concurrent case at once.
+
+    Returns `{case_id: ExecutionOutcome}` -- a dict, not a list, since
+    `ThreadPoolExecutor.as_completed` yields results out of submission order
+    and callers need to re-associate each outcome with its case afterward.
+    """
+    outcomes: dict[str, ExecutionOutcome] = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        future_to_case_id = {
+            pool.submit(
+                execute_case_live, case, model, runs_dir / f"{case.id}.jsonl", budget
+            ): case.id
+            for case in cases
+        }
+        for future in as_completed(future_to_case_id):
+            case_id = future_to_case_id[future]
+            outcomes[case_id] = future.result()
+    return outcomes
+
+
 class CaseReport(BaseModel):
     """Graded outcome of one case, ready for `build_report`."""
 
@@ -152,15 +213,39 @@ def run_cases(
     fixtures: dict[str, float],
     budget: Budget | None = None,
     strategy: ExecuteCaseFn = execute_case_live,
+    mode: Literal["live", "batch"] = "live",
+    workers: int = DEFAULT_BATCH_WORKERS,
+    rubric_client: RubricBatchClient | None = None,
 ) -> list[CaseReport]:
-    """Execute and grade every case in `cases`, one JSONL trace per case under `runs_dir`."""
+    """Execute and grade every case in `cases`, one JSONL trace per case under `runs_dir`.
+
+    `mode="live"` (default) executes `cases` one at a time via `strategy`
+    (normally `execute_case_live`) -- unchanged from Ticket T9. `mode="batch"`
+    ignores `strategy` and dispatches every case through `execute_case_batch`
+    instead, `workers` at a time (see that function's docstring for why this
+    is a worker pool over the interactive API, not the Message Batches API).
+
+    `rubric_client`, when given, grades every case with a
+    `ground_truth.qualitative` block (BLUEPRINT.md §6.3 #4) via ONE Message
+    Batch submission covering every such case in this run (`evals/graders/rubric.py`)
+    -- not per case. `None` (the default) skips rubric grading entirely, so
+    every pre-T10b caller (and every offline test) keeps working with no API
+    calls beyond the agent loop itself.
+    """
     budget = budget if budget is not None else Budget()
     runs_dir.mkdir(parents=True, exist_ok=True)
 
+    if mode == "batch":
+        outcomes = execute_case_batch(cases, model, runs_dir, budget, workers=workers)
+    else:
+        outcomes = {
+            case.id: strategy(case, model, runs_dir / f"{case.id}.jsonl", budget) for case in cases
+        }
+
     reports = []
+    rubric_requests: list[RubricRequest] = []
     for case in cases:
-        trace_path = runs_dir / f"{case.id}.jsonl"
-        outcome = strategy(case, model, trace_path, budget)
+        outcome = outcomes[case.id]
         result = outcome.result
         grades = grade_case(case, result, outcome.known_tools, fixtures)
 
@@ -172,11 +257,20 @@ def run_cases(
                 iterations=result.iterations,
                 cost_usd=result.cost_usd,
                 duration_ms=outcome.duration_ms,
-                trace_path=str(trace_path),
+                trace_path=str(runs_dir / f"{case.id}.jsonl"),
                 grades=grades,
                 note_error=_note_error(result),
             )
         )
+        if case.ground_truth.qualitative is not None and result.status == "ok" and result.note:
+            rubric_requests.append(RubricRequest(case=case, note=result.note))
+
+    if rubric_client is not None and rubric_requests:
+        rubric_results = grade_rubric_batch(rubric_requests, client=rubric_client)
+        for report in reports:
+            if report.case_id in rubric_results:
+                report.grades = {**report.grades, "qualitative": rubric_results[report.case_id]}
+
     return reports
 
 
@@ -247,6 +341,13 @@ def regrade_dir(
     from before Ticket T9c with no `"note"` key, or a case id no longer in
     `evals/cases/`) is reported as a `RegradeProblem` instead of raising --
     one bad/legacy file must not abort regrading the rest of the directory.
+
+    Ticket T10b: `grade_case` (which this calls) never runs the rubric
+    grader -- only `run_cases` does, via an explicit `rubric_client`. A
+    regraded qualitative-tagged case's report will show `qualitative` as
+    "n/a" even if the original live run scored it, since re-fetching that
+    score would mean a fresh API call, contradicting this function's whole
+    "no API calls" contract.
     """
     registry = ToolRegistry()
     register_eurates_tools(registry)
@@ -304,37 +405,48 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         "",
         "## Per-case results",
         "",
-        "| case | tags | status | numeric | trajectory | provenance | cost ($) | duration (ms) |",
-        "|---|---|---|---|---|---|---|---|",
+        "| case | tags | status | numeric | trajectory | provenance | qualitative | "
+        "cost ($) | duration (ms) |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in reports:
         numeric = _grade_cell(r.grades.get("numeric"))
         trajectory = _grade_cell(r.grades.get("trajectory"))
         provenance = _grade_cell(r.grades.get("provenance"))
+        qualitative = _grade_cell(r.grades.get("qualitative"))
         status = r.status if r.status == "ok" else f"{r.status} ({r.note_error})"
         lines.append(
             f"| {r.case_id} | {', '.join(r.tags)} | {status} | {numeric} | {trajectory} | "
-            f"{provenance} | {r.cost_usd:.4f} | {r.duration_ms:.0f} |"
+            f"{provenance} | {qualitative} | {r.cost_usd:.4f} | {r.duration_ms:.0f} |"
         )
 
     lines += [
         "",
         "## Aggregates by tag",
         "",
-        "| tag | n | numeric acc. | trajectory validity | unsupported-number rate |",
-        "|---|---|---|---|---|",
+        "| tag | n | numeric acc. | trajectory validity | unsupported-number rate | "
+        "qualitative avg |",
+        "|---|---|---|---|---|---|",
     ]
     for tag in sorted({t for r in reports for t in r.tags}):
         in_tag = [r for r in reports if tag in r.tags and r.grades]
         n = len(in_tag)
         if n == 0:
-            lines.append(f"| {tag} | 0 | n/a | n/a | n/a |")
+            lines.append(f"| {tag} | 0 | n/a | n/a | n/a | n/a |")
             continue
         numeric_acc = statistics.mean(r.grades["numeric"].score for r in in_tag)
         traj_validity = statistics.mean(r.grades["trajectory"].score for r in in_tag)
         unsupported_rate = 1.0 - statistics.mean(r.grades["provenance"].score for r in in_tag)
+        with_qualitative = [r for r in in_tag if "qualitative" in r.grades]
+        qualitative_avg = (
+            f"{statistics.mean(r.grades['qualitative'].score for r in with_qualitative):.1%} "
+            f"(n={len(with_qualitative)})"
+            if with_qualitative
+            else "n/a"
+        )
         lines.append(
-            f"| {tag} | {n} | {numeric_acc:.1%} | {traj_validity:.1%} | {unsupported_rate:.1%} |"
+            f"| {tag} | {n} | {numeric_acc:.1%} | {traj_validity:.1%} | {unsupported_rate:.1%} | "
+            f"{qualitative_avg} |"
         )
 
     lines += _provenance_violations_section(reports)
@@ -397,6 +509,20 @@ def main(
     model: str = typer.Option(
         DEFAULT_MODEL, "--model", help="Anthropic model id for the agent loop."
     ),
+    mode: str = typer.Option(
+        "live",
+        "--mode",
+        help=(
+            "'live': run cases one at a time. 'batch': run cases concurrently via a bounded "
+            "worker pool over the standard API (Ticket T10b's 'batch mode' -- see evals/run.py's "
+            "module docstring for why this isn't the real Message Batches API)."
+        ),
+    ),
+    workers: int = typer.Option(
+        DEFAULT_BATCH_WORKERS,
+        "--workers",
+        help="Concurrent workers when --mode=batch (ignored for --mode=live).",
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Load and validate cases + fixtures; make no API calls."
     ),
@@ -430,6 +556,10 @@ def main(
         _run_provenance_debug(provenance_debug, model=model)
         return
 
+    if mode not in ("live", "batch"):
+        typer.echo(f"error: --mode must be 'live' or 'batch', got {mode!r}")
+        raise typer.Exit(code=1)
+
     tag_list = [t.strip() for t in tags.split(",")] if tags else None
     case_ids = [c.strip() for c in cases.split(",")] if cases else None
 
@@ -446,7 +576,20 @@ def main(
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = RUNS_DIR / timestamp
-    reports = run_cases(selected, model=model, runs_dir=run_dir, fixtures=fixtures)
+    # A RubricBatchClient is only constructed (and only ever makes an API
+    # call) when at least one selected case actually has a qualitative
+    # block -- most runs (e.g. --tags lookup) never touch the rubric grader.
+    has_qualitative = any(c.ground_truth.qualitative for c in selected)
+    rubric_client = RubricBatchClient() if has_qualitative else None
+    reports = run_cases(
+        selected,
+        model=model,
+        runs_dir=run_dir,
+        fixtures=fixtures,
+        mode=mode,
+        workers=workers,
+        rubric_client=rubric_client,
+    )
 
     report_text = build_report(reports, model=model, timestamp=timestamp)
     report_path = run_dir / "report.md"
@@ -538,9 +681,10 @@ def _print_dry_run_summary(selected: list[EvalCase], fixtures: dict[str, float])
             + len(case.ground_truth.trajectory.must_call_counts)
             + len(case.ground_truth.trajectory.must_not_call)
         )
+        qualitative_note = " + qualitative rubric" if case.ground_truth.qualitative else ""
         typer.echo(
             f"  - {case.id} [{', '.join(case.tags)}]: {n_numeric} numeric check(s), "
-            f"{n_traj} trajectory check(s)"
+            f"{n_traj} trajectory check(s){qualitative_note}"
         )
         for check in case.ground_truth.numeric:
             if check.expected.key not in fixtures:

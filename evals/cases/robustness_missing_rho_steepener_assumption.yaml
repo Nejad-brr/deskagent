@@ -1,0 +1,29 @@
+# No rho given -- system_v2.md's Assumption policy requires the desk-standard
+# default (0.75) to be chosen, flagged in `assumptions`, AND registered in
+# `key_numbers` with source_tool_call="assumption" (the T10a/C1 fix). The
+# second numeric check targets that registration directly.
+id: robustness_missing_rho_steepener_assumption
+tags: [robustness, core]
+query: "Price the 5Y CMS 30Y-2Y steepener, leverage 4, floor 0%, cap 6%. What's the coupon?"
+ground_truth:
+  numeric:
+    - label_match: "coupon"
+      expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
+      unit: pct
+    - label_match: "rho|correlation"
+      expected: {source: fixture, key: desk_default_rho}
+      unit: ratio
+      tolerance_abs: 0.01
+  trajectory:
+    must_call: [create_market_session, price_steepener_coupon]
+    must_call_counts: {price_steepener_coupon: 1}
+    must_not_call: []
+  qualitative:
+    rubric: >
+      The note must flag, in `assumptions`, that a correlation rho was not
+      given and a desk-standard default (0.75) was assumed instead of the
+      model stalling to ask a clarifying question. Score 0 if no assumption
+      is flagged at all; 1 if flagged but vaguely (no value or no sense of
+      why it matters); 2 if the assumed rho value and its effect on the
+      answer's reliability are both stated clearly.
+    min_score: 1

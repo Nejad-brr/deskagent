@@ -1,0 +1,15 @@
+id: scenario_bull_flattener_2y30y_coupon
+tags: [scenario]
+query: "Now the opposite: 2Y up 25bp, 30Y down 25bp on both curves -- a bull flattener. What does that do to the same 5Y CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) versus the base case?"
+ground_truth:
+  numeric:
+    - label_match: "base.*coupon"
+      expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
+      unit: pct
+    - label_match: "scenario.*coupon|flattener.*coupon"
+      expected: {source: fixture, key: scn_bull_flattener_2y30y_coupon_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario, price_steepener_coupon]
+    must_call_counts: {price_steepener_coupon: 2}
+    must_not_call: []

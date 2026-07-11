@@ -1,0 +1,12 @@
+id: rv_nss_cheap_rich_estr
+tags: [rv, core]
+query: "Fit a smooth curve to the ESTR pillars and tell me whether the 10-year point looks cheap or rich relative to the fit, and by how much."
+ground_truth:
+  numeric:
+    - label_match: "10y"
+      expected: {source: fixture, key: nss_estr_10y_residual_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, analyze_rv_curve]
+    must_call_counts: {analyze_rv_curve: 1}
+    must_not_call: []

@@ -1,0 +1,15 @@
+id: rv_carry_comparison_5y_vs_10y_euribor
+tags: [rv]
+query: "Compare the total carry-plus-roll on the Euribor 6M curve between the 5Y and 10Y points, 3-month horizon -- which is more attractive to hold?"
+ground_truth:
+  numeric:
+    - label_match: "5y"
+      expected: {source: fixture, key: carry_euribor6m_5y_3m_total_bp}
+      unit: bp
+    - label_match: "10y"
+      expected: {source: fixture, key: carry_euribor6m_10y_3m_total_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, compute_carry_rolldown]
+    must_call_counts: {compute_carry_rolldown: 2}
+    must_not_call: []

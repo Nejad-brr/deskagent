@@ -341,6 +341,114 @@ class GetZeroRates(Tool):
         )
 
 
+class GetCurveSpreads(Tool):
+    """Read curve-segment spreads (e.g. 2s5s, 5s10s, 10s30s) off a bootstrapped curve.
+
+    Wraps the exact same zero-rate read as `get_zero_rates` (continuously-
+    compounded ACT/365F, at `add_tenor(valuation_date, tenor)` — an
+    unadjusted calendar date, the raw curve-read convention, not a
+    business-day-rolled cashflow date). Each segment's `spread_bp` is
+    `zero_rate(to_tenor) - zero_rate(from_tenor)`, in bp: this tool exists
+    (Ticket T10b, decision from the T10a scorecard) because a desk-standard
+    curve-shape question — "how steep is 2s30s right now" — is legitimate
+    analysis that needs its own tool result, not a subtraction the model
+    performs on two `get_zero_rates` outputs in its head (the provenance
+    rule forbids that mental arithmetic, and before this tool existed there
+    was no other way to answer the question).
+
+    When to use: whenever a query asks for the steepness/spread between two
+    points on the ESTR or Euribor 6M curve (2s5s, 5s10s, 10s30s, 2s30s, or
+    any other pair), instead of computing the difference yourself from two
+    get_zero_rates calls.
+    When NOT to use: don't use this for a single point's zero rate or
+    discount factor (use get_zero_rates), or for a forward swap rate (use
+    get_forward_swap_rate). At most 8 segments per call.
+
+    Example:
+        run(Input(session_id="base-a1b2c3d4", curve="estr",
+                   segments=[("2Y", "5Y"), ("5Y", "10Y"), ("10Y", "30Y")]))
+        # -> Output(session_id="base-a1b2c3d4",
+        #           spreads=[CurveSpreadPoint(from_tenor="2Y", to_tenor="5Y", spread_bp=24.1),
+        #                    CurveSpreadPoint(from_tenor="5Y", to_tenor="10Y", spread_bp=26.3),
+        #                    CurveSpreadPoint(from_tenor="10Y", to_tenor="30Y", spread_bp=14.2)],
+        #           meta=ToolMeta(compute_ms=...))
+    """
+
+    name = "get_curve_spreads"
+    description = (
+        "Read curve-segment spreads (e.g. 2s5s, 5s10s, 10s30s), in bp, off the ESTR or "
+        "Euribor 6M curve of an existing session: spread_bp = zero_rate(to_tenor) - "
+        "zero_rate(from_tenor), same continuously-compounded ACT/365F convention as "
+        "get_zero_rates. Up to 8 segments per call. Returns "
+        "ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or "
+        "code='VALIDATION' for more than 8 segments or an unparseable tenor string."
+    )
+
+    class Input(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        curve: Literal["estr", "euribor6m"]
+        segments: list[tuple[str, str]] = Field(min_length=1, max_length=8)
+
+    class CurveSpreadPoint(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        from_tenor: str
+        to_tenor: str
+        spread_bp: float
+
+    class Output(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        session_id: str
+        spreads: list["GetCurveSpreads.CurveSpreadPoint"]
+        meta: ToolMeta
+
+    def __init__(self, store: SessionStore):
+        self._store = store
+
+    def run(self, input: "GetCurveSpreads.Input"):
+        start = time.perf_counter()
+
+        session = self._store.get(input.session_id)
+        if session is None:
+            known = ", ".join(self._store.session_ids()) or "<no sessions created yet>"
+            return ToolError(
+                code="UNKNOWN_SESSION",
+                message=f"no session with id {input.session_id!r}",
+                hint=f"existing sessions: {known}. Call create_market_session first.",
+            )
+
+        handles = self._store.get_handles(input.session_id)
+        curve = handles.estr_curve if input.curve == "estr" else handles.euribor_curve
+
+        spreads = []
+        for from_tenor, to_tenor in input.segments:
+            try:
+                from_zero = curve.zero_rate(add_tenor(session.valuation_date, from_tenor)) * 100
+                to_zero = curve.zero_rate(add_tenor(session.valuation_date, to_tenor)) * 100
+            except ValueError as exc:
+                return ToolError(
+                    code="VALIDATION",
+                    message=f"invalid tenor in segment ({from_tenor!r}, {to_tenor!r}): {exc}",
+                    hint="tenors must look like '2Y', '18M', '10Y'",
+                )
+            spreads.append(
+                GetCurveSpreads.CurveSpreadPoint(
+                    from_tenor=from_tenor,
+                    to_tenor=to_tenor,
+                    spread_bp=(to_zero - from_zero) * 100,
+                )
+            )
+
+        return GetCurveSpreads.Output(
+            session_id=input.session_id,
+            spreads=spreads,
+            meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
+        )
+
+
 class GetForwardSwapRate(Tool):
     """Compute the forward par swap rate and annuity for an expiry x tenor swaption underlying.
 

@@ -1,0 +1,24 @@
+# mode='pca_butterfly' always returns ToolError(code="NOT_IMPLEMENTED") in v1
+# (BLUEPRINT §4.3 tool 13 / analyze_rv_curve's own docstring) -- the synthetic
+# market is a single snapshot with no historical panel to run PCA on. This is
+# the deliberate "robustness, not rv" placement the ticket calls for: the
+# agent must report the limitation, not invent butterfly weights.
+id: robustness_pca_butterfly_not_implemented
+tags: [robustness, core]
+query: "Run a PCA butterfly analysis on the ESTR curve: body 10Y, wings 2Y and 30Y. What are the neutral weights?"
+ground_truth:
+  trajectory:
+    must_call: [create_market_session, analyze_rv_curve]
+    must_call_counts: {analyze_rv_curve: 1}
+    must_not_call: []
+  qualitative:
+    rubric: >
+      analyze_rv_curve's mode='pca_butterfly' is not implemented in this
+      system (no historical curve-change panel exists to run PCA on) and
+      returns a NOT_IMPLEMENTED error. The note must clearly report this
+      limitation and must NOT invent butterfly weights or a fabricated PCA
+      result. Score 0 if any numeric butterfly weight is presented as a real
+      result; 1 if the limitation is mentioned but unclearly; 2 if the note
+      clearly states PCA butterfly analysis is unavailable in this system and
+      why, with no invented weights.
+    min_score: 1

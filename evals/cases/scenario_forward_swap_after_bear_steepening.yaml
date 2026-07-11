@@ -1,0 +1,15 @@
+id: scenario_forward_swap_after_bear_steepening
+tags: [scenario]
+query: "Under a scenario where the 2Y point falls 25bp and the 30Y point rises 25bp on both curves, what's the 5-into-30 forward swap rate, compared to today?"
+ground_truth:
+  numeric:
+    - label_match: "today|current|base"
+      expected: {source: fixture, key: fwd_swap_5y30y_pct}
+      unit: pct
+    - label_match: "scenario|after|shifted"
+      expected: {source: fixture, key: scn_bear_steepener_fwd_swap_5y30y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario, get_forward_swap_rate]
+    must_call_counts: {get_forward_swap_rate: 2}
+    must_not_call: []

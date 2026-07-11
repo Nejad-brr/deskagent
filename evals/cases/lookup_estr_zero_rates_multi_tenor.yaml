@@ -1,3 +1,21 @@
+# Ticket T10a's scorecard (evals/scorecards/2026-07-09_v1_vs_v2_sonnet.md, "Next")
+# traced this case's whole 53%-supported provenance score to one pattern: the
+# model stating curve-segment spreads (2s5s, 5s10s, 10s30s, 2s30s, in bp) by
+# subtracting two zero rates in its head -- "eyeball the curve shape" reads
+# to the model as an invitation to describe steepness, and no tool produced
+# that number. Ticket T10b's get_curve_spreads tool exists for exactly this.
+# HYPOTHESIS (not yet confirmed by a live run as of this ticket): the system
+# prompt already says "find the tool that produces it", so the tool's mere
+# existence -- with a docstring naming curve-shape questions explicitly --
+# might be enough to fix this case with system_v2.md unchanged, no system_v3
+# needed. must_call_any_of below accepts either the old path (spreads
+# described only qualitatively, or not at all) or the new one (an explicit
+# get_curve_spreads call); the numeric checks target the spread fixtures only
+# loosely (label_match is permissive) so they grade whichever path the model
+# actually takes without forcing the tool call. If a live rerun still shows
+# spread numbers stated without a get_curve_spreads call, that confirms the
+# hypothesis was wrong and system_v3 is needed after all -- record the result
+# here when that run happens.
 id: lookup_estr_zero_rates_multi_tenor
 tags: [lookup, core]
 query: "Pull the ESTR zero-coupon rates at 2Y, 5Y, 10Y and 30Y so I can eyeball the curve shape."
@@ -19,3 +37,12 @@ ground_truth:
     must_call: [create_market_session, get_zero_rates]
     must_call_counts: {get_zero_rates: 1}
     must_not_call: []
+    must_call_any_of:
+      # alt0 (the pre-existing path) is a strict subset of the top-level
+      # must_call above, so it always passes on its own -- this block exists
+      # to make the acceptance of alt1 (the new get_curve_spreads path)
+      # explicit and self-documenting, not to gate on either one. Once a live
+      # run confirms/denies the hypothesis above, alt0 can be dropped and
+      # get_curve_spreads promoted to a real requirement (or removed again).
+      - must_call: [get_zero_rates]
+      - must_call: [get_zero_rates, get_curve_spreads]

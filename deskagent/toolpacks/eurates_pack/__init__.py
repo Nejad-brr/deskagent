@@ -10,6 +10,7 @@ from deskagent.toolpacks.eurates_pack.cms import (
 from deskagent.toolpacks.eurates_pack.curves import (
     CreateMarketSession,
     DescribeSession,
+    GetCurveSpreads,
     GetForwardSwapRate,
     GetZeroRates,
 )
@@ -31,14 +32,18 @@ def register_eurates_tools(
     price_steepener_coupon, solve_implied_correlation); Ticket T5 added the
     scenario engine (run_curve_scenario); Ticket T6 adds the risk/RV tools
     (compute_key_rate_dv01, compute_carry_rolldown, analyze_rv_curve) --
-    every tool of the v1 registry now exists. All tools share one
-    SessionStore — pass one in explicitly (e.g. in tests, to assert on its
-    build_count) or let this create a fresh one.
+    every tool of the v1 registry now exists. Ticket T10b adds a 14th tool,
+    get_curve_spreads, so curve-segment spread questions (2s5s, 5s10s, 2s30s)
+    have a tool result to cite instead of a mental subtraction of two
+    get_zero_rates outputs. All tools share one SessionStore — pass one in
+    explicitly (e.g. in tests, to assert on its build_count) or let this
+    create a fresh one.
     """
     store = store if store is not None else SessionStore()
     registry.register(CreateMarketSession(store))
     registry.register(DescribeSession(store))
     registry.register(GetZeroRates(store))
+    registry.register(GetCurveSpreads(store))
     registry.register(GetForwardSwapRate(store))
     registry.register(GetSmile(store))
     registry.register(ComputeCmsForward(store))

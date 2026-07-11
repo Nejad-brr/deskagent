@@ -1,0 +1,13 @@
+id: risk_swap_dv01_default_pillars_10y_irs
+tags: [risk, core]
+query: "What's the key-rate DV01 profile of a 10-year EUR IRS (EUR 10,000,000 notional), and which pillar dominates?"
+ground_truth:
+  numeric:
+    - label_match: "10y"
+      expected: {source: fixture, key: swap_10y_irs_krd_own_pillar_eur}
+      unit: eur
+      tolerance_abs: 50.0
+  trajectory:
+    must_call: [create_market_session, compute_key_rate_dv01]
+    must_call_counts: {compute_key_rate_dv01: 1}
+    must_not_call: []

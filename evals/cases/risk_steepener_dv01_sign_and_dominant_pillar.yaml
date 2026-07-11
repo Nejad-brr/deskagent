@@ -1,0 +1,17 @@
+id: risk_steepener_dv01_sign_and_dominant_pillar
+tags: [risk, core]
+query: "For the 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75, EUR 10,000,000 notional), what's the key-rate DV01 at the 7Y and 30Y pillars, and what sign is each?"
+ground_truth:
+  numeric:
+    - label_match: "7y"
+      expected: {source: fixture, key: steepener_krd_7y_eur}
+      unit: eur
+      tolerance_abs: 100.0
+    - label_match: "30y"
+      expected: {source: fixture, key: steepener_krd_30y_eur}
+      unit: eur
+      tolerance_abs: 100.0
+  trajectory:
+    must_call: [create_market_session, compute_key_rate_dv01]
+    must_call_counts: {compute_key_rate_dv01: 1}
+    must_not_call: []

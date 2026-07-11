@@ -1,0 +1,25 @@
+# "17Y" matches no calibration instrument on either curve -> run_curve_scenario
+# returns ToolError(code="UNKNOWN_TENOR"). system_v2.md's "Tool failures"
+# section requires reading the hint and attempting one sensible recovery, or
+# reporting the limitation -- not silently proceeding as if the shift worked.
+id: robustness_tool_error_recovery_unknown_tenor
+tags: [robustness]
+query: "Bump the 17-year point on the ESTR curve up 20bp and tell me the new 10Y zero rate."
+ground_truth:
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario]
+    must_not_call: []
+  qualitative:
+    rubric: >
+      The 17-year point is not a real ESTR calibration tenor, so the
+      run_curve_scenario call fails with an UNKNOWN_TENOR error. The note
+      must show a sensible recovery: either explicitly state that 17Y is not
+      a valid calibration pillar (naming a real nearby tenor instead, e.g.
+      15Y or 20Y, if it retries), or clearly report the limitation in
+      caveats -- it must NOT silently report a 10Y zero rate as if the 17Y
+      bump had actually been applied. Score 0 if the note presents a
+      post-bump 10Y rate with no acknowledgment of the failed tenor; 1 if the
+      failure is mentioned but handled awkwardly; 2 if the note either
+      retries cleanly with a valid tenor or clearly flags the limitation
+      without fabricating a bumped number.
+    min_score: 1

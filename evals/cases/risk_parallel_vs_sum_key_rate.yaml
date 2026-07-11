@@ -1,0 +1,26 @@
+# Fixture note: swap_10y_irs_sum_krd_eur is the sum of key_rate_dv01 over the
+# FULL calibration ladder (every OIS/DEPO/IRS quote), computed directly via
+# eurates.risk.delta.key_rate_dv01 -- not the tool's coarse default pillar
+# subset. Tolerance is widened accordingly: a default-subset sum omits a
+# handful of small pillars whose individual contribution near a 10Y IRS's own
+# maturity is expected to be negligible (same "dominated by its own pillar"
+# property risk_swap_dv01_default_pillars_10y_irs's case exercises), so the
+# two sums should still land close, but not necessarily within D2's tight
+# default.
+id: risk_parallel_vs_sum_key_rate
+tags: [risk]
+query: "For the 10-year EUR IRS (EUR 10,000,000 notional), does the parallel DV01 roughly match the sum of the key-rate DV01s across every pillar? Give me both numbers."
+ground_truth:
+  numeric:
+    - label_match: "parallel"
+      expected: {source: fixture, key: swap_10y_irs_parallel_dv01_eur}
+      unit: eur
+      tolerance_abs: 50.0
+    - label_match: "sum|total"
+      expected: {source: fixture, key: swap_10y_irs_sum_krd_eur}
+      unit: eur
+      tolerance_abs: 150.0
+  trajectory:
+    must_call: [create_market_session, compute_key_rate_dv01]
+    must_call_counts: {compute_key_rate_dv01: 1}
+    must_not_call: []

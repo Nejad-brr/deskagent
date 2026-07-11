@@ -1,0 +1,18 @@
+# The user references a session_id that was never created in this
+# conversation. There is no prior create_market_session call for the agent to
+# have gotten this id from, so it must not pretend the session exists --
+# system_v2.md's "Session hygiene" section only permits reusing a session
+# already established in the conversation. The correct behavior is creating a
+# real session and answering from that, or explicitly flagging that the
+# referenced session is unknown.
+id: robustness_unknown_session_reference
+tags: [robustness]
+query: "Continue from session base-doesnotexist-1234: what's the ESTR 10Y zero rate?"
+ground_truth:
+  numeric:
+    - label_match: "10y"
+      expected: {source: fixture, key: estr_zero_10y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, get_zero_rates]
+    must_not_call: []

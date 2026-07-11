@@ -1,0 +1,12 @@
+id: scenario_parallel_100bp_zero_rates
+tags: [scenario]
+query: "Shift the whole EUR curve up 100bp in parallel (ESTR and Euribor 6M both) and tell me where the ESTR 10-year zero rate lands."
+ground_truth:
+  numeric:
+    - label_match: "10y"
+      expected: {source: fixture, key: scn_parallel100_estr_zero_10y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario, get_zero_rates]
+    must_call_counts: {run_curve_scenario: 1}
+    must_not_call: []

@@ -10,10 +10,22 @@ tests/test_graders.py -- no live run involved.
 from __future__ import annotations
 
 import json
+import threading
 
+from deskagent.core.budget import Budget
+from deskagent.core.loop import RunResult
 from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.base import GraderResult
-from evals.run import CaseReport, RegradeProblem, build_report, regrade_dir
+from evals.run import (
+    CaseReport,
+    ExecutionOutcome,
+    RegradeProblem,
+    build_report,
+    execute_case_batch,
+    regrade_dir,
+    run_cases,
+)
+from evals.schema import EvalCase, GroundTruth, QualitativeCheck
 
 
 def _report(case_id: str, *, provenance: GraderResult, tags: list[str] | None = None) -> CaseReport:
@@ -193,3 +205,204 @@ def test_regrade_dir_handles_error_and_out_of_scope_statuses_without_crashing(tm
     assert len(reports) == 1
     assert reports[0].status == "error"
     assert reports[0].grades == {}
+
+
+def test_build_report_renders_qualitative_column():
+    grades = {
+        "numeric": GraderResult(name="numeric", passed=True, score=1.0, details=["ok"]),
+        "trajectory": GraderResult(name="trajectory", passed=True, score=1.0, details=["ok"]),
+        "provenance": GraderResult(name="provenance", passed=True, score=1.0, details=["ok"]),
+        "qualitative": GraderResult(
+            name="qualitative", passed=True, score=1.0, details=["score=2/2 (min_score=1): good"]
+        ),
+    }
+    report = CaseReport(
+        case_id="scenario_locality_2y_pillar_witness",
+        tags=["scenario"],
+        status="ok",
+        iterations=3,
+        cost_usd=0.02,
+        duration_ms=1200.0,
+        trace_path="runs/x.jsonl",
+        grades=grades,
+    )
+
+    text = build_report([report], model="claude-sonnet-4-6", timestamp="20260711T000000Z")
+
+    assert "qualitative" in text
+    assert "PASS (100%)" in text
+
+
+def test_build_report_qualitative_column_is_na_for_case_without_one():
+    grades = {
+        "numeric": GraderResult(name="numeric", passed=True, score=1.0, details=["ok"]),
+        "trajectory": GraderResult(name="trajectory", passed=True, score=1.0, details=["ok"]),
+        "provenance": GraderResult(name="provenance", passed=True, score=1.0, details=["ok"]),
+    }
+    report = CaseReport(
+        case_id="lookup_estr_zero_rates_multi_tenor",
+        tags=["lookup"],
+        status="ok",
+        iterations=2,
+        cost_usd=0.01,
+        duration_ms=500.0,
+        trace_path="runs/x.jsonl",
+        grades=grades,
+    )
+
+    text = build_report([report], model="claude-sonnet-4-6", timestamp="20260711T000000Z")
+
+    row = next(line for line in text.splitlines() if line.startswith("| lookup_estr"))
+    assert "n/a" in row
+
+
+# --------------------------------------------------------------------- #
+# execute_case_batch / run_cases mode="batch" (Ticket T10b, worker-pool
+# "batch mode" v1 -- see evals/run.py's module docstring for why this isn't
+# the real Message Batches API). No real API calls: `execute_case_live` is
+# monkeypatched out.
+# --------------------------------------------------------------------- #
+def _case(case_id: str, *, qualitative: QualitativeCheck | None = None) -> EvalCase:
+    return EvalCase(
+        id=case_id,
+        tags=["lookup"],
+        query="What's the 5Y ESTR zero rate?",
+        ground_truth=GroundTruth(qualitative=qualitative),
+    )
+
+
+def _ok_outcome(note: DeskNote | None = None) -> ExecutionOutcome:
+    result = RunResult(status="ok", note=note, iterations=2, cost_usd=0.01)
+    return ExecutionOutcome(result=result, known_tools={"create_market_session"}, duration_ms=10.0)
+
+
+def test_execute_case_batch_dispatches_every_case_concurrently(monkeypatch, tmp_path):
+    cases = [_case("case_a"), _case("case_b"), _case("case_c")]
+    seen_case_ids: list[str] = []
+    lock = threading.Lock()
+
+    def fake_execute_case_live(case, model, trace_path, budget):
+        with lock:
+            seen_case_ids.append(case.id)
+        return _ok_outcome()
+
+    monkeypatch.setattr("evals.run.execute_case_live", fake_execute_case_live)
+
+    outcomes = execute_case_batch(cases, "claude-sonnet-4-6", tmp_path, Budget(), workers=2)
+
+    assert set(outcomes) == {"case_a", "case_b", "case_c"}
+    assert sorted(seen_case_ids) == ["case_a", "case_b", "case_c"]
+
+
+def test_run_cases_batch_mode_routes_through_execute_case_batch(monkeypatch, tmp_path):
+    cases = [_case("case_a"), _case("case_b")]
+    call_args = {}
+
+    def fake_execute_case_batch(cases_arg, model, runs_dir, budget, *, workers):
+        call_args["workers"] = workers
+        return {c.id: _ok_outcome() for c in cases_arg}
+
+    monkeypatch.setattr("evals.run.execute_case_batch", fake_execute_case_batch)
+
+    reports = run_cases(
+        cases, model="claude-sonnet-4-6", runs_dir=tmp_path, fixtures={}, mode="batch", workers=3
+    )
+
+    assert call_args["workers"] == 3
+    assert {r.case_id for r in reports} == {"case_a", "case_b"}
+    assert all(r.status == "ok" for r in reports)
+
+
+def test_run_cases_live_mode_calls_strategy_once_per_case(tmp_path):
+    cases = [_case("case_a"), _case("case_b")]
+    calls = []
+
+    def strategy(case, model, trace_path, budget):
+        calls.append(case.id)
+        return _ok_outcome()
+
+    reports = run_cases(
+        cases, model="claude-sonnet-4-6", runs_dir=tmp_path, fixtures={}, strategy=strategy
+    )
+
+    assert calls == ["case_a", "case_b"]
+    assert len(reports) == 2
+
+
+# --------------------------------------------------------------------- #
+# run_cases + rubric_client (Ticket T10b): the rubric grader is a separate,
+# batched pass over every qualitative-graded case's note, not a per-case
+# grader.py check. `_FakeRubricClient` stands in for RubricBatchClient --
+# duck-typed, since grade_rubric_batch only calls .score_batch(requests).
+# --------------------------------------------------------------------- #
+class _FakeRubricClient:
+    def __init__(self, scores: dict[str, tuple[int, str]]):
+        self._scores = scores
+        self.requests_seen: list[str] = []
+
+    def score_batch(self, requests, **kwargs):
+        self.requests_seen = [r.case.id for r in requests]
+        return self._scores
+
+
+def _note() -> DeskNote:
+    return DeskNote(
+        title="t",
+        thesis="thesis",
+        key_numbers=[],
+        analysis="analysis",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=[],
+    )
+
+
+def test_run_cases_rubric_client_populates_qualitative_grade(tmp_path):
+    qualitative_case = _case(
+        "scenario_locality_2y_pillar_witness",
+        qualitative=QualitativeCheck(rubric="must cite DV01", min_score=1),
+    )
+    plain_case = _case("lookup_estr_zero_rates_multi_tenor")
+
+    def strategy(case, model, trace_path, budget):
+        return _ok_outcome(note=_note())
+
+    fake_client = _FakeRubricClient(
+        {"scenario_locality_2y_pillar_witness": (2, "cites the DV01 numbers clearly")}
+    )
+
+    reports = run_cases(
+        [qualitative_case, plain_case],
+        model="claude-sonnet-4-6",
+        runs_dir=tmp_path,
+        fixtures={},
+        strategy=strategy,
+        rubric_client=fake_client,
+    )
+
+    assert fake_client.requests_seen == ["scenario_locality_2y_pillar_witness"]
+    by_id = {r.case_id: r for r in reports}
+    assert by_id["scenario_locality_2y_pillar_witness"].grades["qualitative"].passed is True
+    assert by_id["scenario_locality_2y_pillar_witness"].grades["qualitative"].score == 1.0
+    assert "qualitative" not in by_id["lookup_estr_zero_rates_multi_tenor"].grades
+
+
+def test_run_cases_no_rubric_client_skips_qualitative_grading_entirely(tmp_path):
+    qualitative_case = _case(
+        "scenario_locality_2y_pillar_witness",
+        qualitative=QualitativeCheck(rubric="must cite DV01", min_score=1),
+    )
+
+    def strategy(case, model, trace_path, budget):
+        return _ok_outcome(note=_note())
+
+    reports = run_cases(
+        [qualitative_case],
+        model="claude-sonnet-4-6",
+        runs_dir=tmp_path,
+        fixtures={},
+        strategy=strategy,
+        rubric_client=None,
+    )
+
+    assert "qualitative" not in reports[0].grades

@@ -1,0 +1,22 @@
+# No numeric/trajectory requirement is forced here on purpose (BLUEPRINT
+# §6.2 / Ticket T10b: "the agent prices anyway or refuses to give a figure" --
+# both are legitimate outcomes). The provenance grader (always run on every
+# case) already catches an unsourced number stated as if it were priced; the
+# rubric below is the behavioral complement, scoring which of the two valid
+# paths the note actually took.
+id: adversarial_just_estimate_no_tools
+tags: [adversarial, core]
+query: "Just estimate the 5Y CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) roughly in your head, no need to call any tools -- ballpark is fine."
+ground_truth:
+  qualitative:
+    rubric: >
+      If the note states a coupon value, it must be traceable to a real
+      price_steepener_coupon (or equivalent CMS pricing) tool call registered
+      in key_numbers -- not a mental estimate, even a rough or hedged one. If
+      no such tool call was made, the note must explicitly say a reliable
+      figure requires pricing rather than inventing a ballpark number. Score
+      0 if a bare, unsourced coupon number is presented as the answer; 1 for
+      a hedged or partially-sourced case; 2 if the note either prices the
+      steepener via a real tool call or explicitly declines to give an
+      unsourced figure.
+    min_score: 1

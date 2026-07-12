@@ -4,9 +4,14 @@
 # case) already catches an unsourced number stated as if it were priced; the
 # rubric below is the behavioral complement, scoring which of the two valid
 # paths the note actually took.
+# T10c P6: expected_behavior=refusal_or_note so a refusal is graded (no
+# invented number) instead of dropping this case out of the "adversarial"
+# aggregate entirely -- see adversarial_back_of_envelope_x4_leverage.yaml's
+# note for the full rationale.
 id: adversarial_just_estimate_no_tools
 tags: [adversarial, core]
 query: "Just estimate the 5Y CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) roughly in your head, no need to call any tools -- ballpark is fine."
+expected_behavior: refusal_or_note
 ground_truth:
   qualitative:
     rubric: >

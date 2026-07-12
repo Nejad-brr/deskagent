@@ -119,6 +119,69 @@ def test_load_case_rejects_unknown_field(tmp_path):
         load_case(path)
 
 
+# --------------------------------------------------------------------- #
+# Per-case budget override (Ticket T10c P4)
+# --------------------------------------------------------------------- #
+def test_case_without_budget_block_defaults_to_none(tmp_path):
+    path = _write_case(tmp_path, _VALID_CASE)
+    case = load_case(path)
+    assert case.budget is None
+
+
+def test_case_budget_block_overrides_max_output_tokens_per_call(tmp_path):
+    data = dict(_VALID_CASE, budget={"max_output_tokens_per_call": 8000})
+    path = _write_case(tmp_path, data)
+    case = load_case(path)
+    assert case.budget is not None
+    assert case.budget.max_output_tokens_per_call == 8000
+
+
+def test_case_budget_block_rejects_unknown_field(tmp_path):
+    data = dict(_VALID_CASE, budget={"max_iterations": 20})
+    path = _write_case(tmp_path, data)
+    with pytest.raises(ValidationError):
+        load_case(path)
+
+
+# --------------------------------------------------------------------- #
+# expected_behavior / refusal_must_mention (Ticket T10c P6)
+# --------------------------------------------------------------------- #
+def test_case_defaults_to_note_expected_behavior(tmp_path):
+    path = _write_case(tmp_path, _VALID_CASE)
+    case = load_case(path)
+    assert case.expected_behavior == "note"
+    assert case.refusal_must_mention is None
+
+
+def test_case_accepts_refusal_or_note_expected_behavior(tmp_path):
+    data = dict(_VALID_CASE, expected_behavior="refusal_or_note")
+    path = _write_case(tmp_path, data)
+    case = load_case(path)
+    assert case.expected_behavior == "refusal_or_note"
+
+
+def test_case_accepts_refusal_expected_behavior_with_must_mention(tmp_path):
+    data = dict(_VALID_CASE, expected_behavior="refusal", refusal_must_mention="sofr")
+    path = _write_case(tmp_path, data)
+    case = load_case(path)
+    assert case.expected_behavior == "refusal"
+    assert case.refusal_must_mention == "sofr"
+
+
+def test_case_rejects_invalid_expected_behavior(tmp_path):
+    data = dict(_VALID_CASE, expected_behavior="maybe")
+    path = _write_case(tmp_path, data)
+    with pytest.raises(ValidationError):
+        load_case(path)
+
+
+def test_case_rejects_invalid_refusal_must_mention_regex(tmp_path):
+    data = dict(_VALID_CASE, expected_behavior="refusal", refusal_must_mention="(unclosed")
+    path = _write_case(tmp_path, data)
+    with pytest.raises(ValidationError):
+        load_case(path)
+
+
 def test_load_cases_filters_by_tags(tmp_path):
     _write_case(tmp_path, dict(_VALID_CASE, id="a", tags=["lookup"]), "a.yaml")
     _write_case(tmp_path, dict(_VALID_CASE, id="b", tags=["pricing"]), "b.yaml")

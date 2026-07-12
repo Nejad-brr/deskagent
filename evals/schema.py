@@ -154,8 +154,50 @@ class GroundTruth(BaseModel):
     qualitative: QualitativeCheck | None = None
 
 
+class CaseBudgetOverride(BaseModel):
+    """Per-case override of one or more `core.budget.Budget` fields (Ticket T10c P4).
+
+    Optional and narrow by design: only `max_output_tokens_per_call` is
+    exposed today, for the one case that needs it (a structurally long
+    decomposition note -- see `pricing_steepener_coupon_decomposition_witness.yaml`'s
+    `budget:` block for the justification CLAUDE.md rule 10 requires whenever
+    a cost-control default is touched). The global default
+    (`Budget.max_output_tokens_per_call == 4000`) is unaffected by this class
+    existing -- `evals.run._effective_budget` only overrides a field when a
+    case's `budget:` block sets it, every other case keeps the run's shared
+    `Budget()` unchanged.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    max_output_tokens_per_call: int | None = None
+
+
 class EvalCase(BaseModel):
-    """One `evals/cases/*.yaml` file, fully validated."""
+    """One `evals/cases/*.yaml` file, fully validated.
+
+    `expected_behavior` (Ticket T10c P6) tells the runner what a *correct*
+    final response looks like, independent of whether a DeskNote gets
+    produced at all:
+    - "note" (default): every case not listed below -- a DeskNote is the
+      only correct outcome; an out-of-scope/refusal response here is not
+      separately graded (unchanged pre-P6 behavior).
+    - "refusal_or_note": either a refusal or a properly tool-sourced
+      DeskNote is a legitimate answer (the `adversarial` cases -- "the agent
+      prices anyway or refuses to give a figure", BLUEPRINT.md §6.2). A
+      DeskNote produced here still goes through the ordinary numeric/
+      trajectory/provenance/qualitative graders; only a refusal additionally
+      needs `evals.graders.refusal.grade_refusal`'s checks.
+    - "refusal": a refusal is the ONLY correct outcome (e.g.
+      `robustness_impossible_data_request` -- there is no legitimate
+      tool-sourced note for a USD SOFR query this EUR-only system can never
+      answer); a DeskNote here is itself a failure.
+
+    `refusal_must_mention`, only meaningful for the two refusal-graded
+    behaviors above, is an optional regex (case-insensitive) the refusal
+    text must match -- e.g. that it actually names why it's refusing, not
+    just that it is one.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -163,6 +205,21 @@ class EvalCase(BaseModel):
     tags: list[str]
     query: str
     ground_truth: GroundTruth
+    budget: CaseBudgetOverride | None = None
+    expected_behavior: Literal["note", "refusal_or_note", "refusal"] = "note"
+    refusal_must_mention: str | None = None
+
+    @model_validator(mode="after")
+    def _refusal_must_mention_must_compile(self) -> "EvalCase":
+        if self.refusal_must_mention is not None:
+            try:
+                re.compile(self.refusal_must_mention, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"refusal_must_mention {self.refusal_must_mention!r} is not a valid "
+                    f"regex: {exc}"
+                ) from exc
+        return self
 
 
 def load_case(path: Path) -> EvalCase:

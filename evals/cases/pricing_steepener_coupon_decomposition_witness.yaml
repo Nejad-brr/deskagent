@@ -16,9 +16,23 @@
 # The provenance grader must still catch it if the model computes either
 # decomposition itself and states the result as a bare number instead of
 # calling a tool.
+# T10c P4: this case's own answer is structurally the longest note in the
+# suite -- a decomposition into two or three separate tool-sourced pieces,
+# each with its own explanation, on top of the already-long steepener note
+# shape. At the global default (max_output_tokens_per_call=4000, itself
+# already raised from 2000 in T9b for exactly this reason on the *plain*
+# steepener cases) evals/runs/20260711T143940Z's live run for this case was
+# truncated at max_tokens on the first attempt, and truncated again on the
+# one-shot concise-retry (core/loop.py's recovery path), ending in
+# status="error" ("giving up after one recovery attempt") -- see that run's
+# report.md. Raising the case's own budget to 8000 (not the global default,
+# per CLAUDE.md rule 10) gives the decomposition room to complete without
+# widening every other case's budget for no reason.
 id: pricing_steepener_coupon_decomposition_witness
 tags: [pricing]
 query: "For the 5-year CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), don't just give me the blended coupon -- break it into the linear spread-participation piece and the optionality (floor/cap) piece, and show each piece's premium separately."
+budget:
+  max_output_tokens_per_call: 8000
 ground_truth:
   numeric:
     # Reconciled total: whichever decomposition path is taken, the actual

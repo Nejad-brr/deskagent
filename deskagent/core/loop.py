@@ -417,50 +417,149 @@ def _finalize(
     )
 
 
+def _find_balanced_close(text: str, start: int) -> int | None:
+    """Index just past the "}" that closes the "{" at `text[start]`, or None if unterminated.
+
+    JSON-string-aware (tracks quotes/escapes) so a brace inside a string
+    value doesn't perturb the depth count.
+    """
+    depth = 0
+    in_string = False
+    escape = False
+    for j in range(start, len(text)):
+        ch = text[j]
+        if in_string:
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return None
+
+
+def _iter_balanced_brace_spans(text: str) -> list[tuple[int, int]]:
+    """Every top-level, brace-balanced {...} span in `text`, left to right.
+
+    "Top-level" means spans don't nest inside one another: once a span is
+    found, the scan resumes right after it rather than re-entering it looking
+    for a second candidate inside (a nested object is part of its parent
+    candidate, not a sibling one). An unterminated "{" (no matching close) is
+    skipped, not treated as an error -- the scan just keeps looking for the
+    next "{".
+    """
+    spans: list[tuple[int, int]] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] != "{":
+            i += 1
+            continue
+        end = _find_balanced_close(text, i)
+        if end is None:
+            i += 1
+            continue
+        spans.append((i, end))
+        i = end
+    return spans
+
+
+def _iter_json_candidates(text: str) -> list[str]:
+    """Every JSON-shaped candidate substring in `text`, in document order (Ticket T10c P1).
+
+    Real model output has been observed to write an abridged draft (a
+    ```-fenced block containing literal "..." placeholders -- invalid JSON)
+    and then, right after the fence, the complete DeskNote as bare JSON with
+    no fence around it at all. A naive "first '{' to last '}'" span (the old
+    approach) swallows the fence markers and the prose between the two
+    blocks into one unparseable mess and finds nothing. Instead this collects
+    every candidate independently:
+
+    1. Every ```json ... ``` / ``` ... ``` fenced block's contents, whether
+       or not those contents happen to be valid JSON (an abridged draft fence
+       is still a candidate -- it's just one that will fail to parse).
+    2. Every top-level brace-balanced {...} span found outside of any fenced
+       region (so the fenced draft's content isn't double-counted as a bare
+       span too).
+
+    Callers try `json.loads` on each and pick among the ones that succeed --
+    this function only locates candidates, it doesn't validate them.
+    """
+    candidates: list[tuple[int, str]] = []
+    fence_spans: list[tuple[int, int]] = []
+    for match in _FENCE_RE.finditer(text):
+        fence_spans.append(match.span())
+        candidates.append((match.start(), match.group(1).strip()))
+
+    for start, end in _iter_balanced_brace_spans(text):
+        if any(fence_start <= start < fence_end for fence_start, fence_end in fence_spans):
+            continue
+        candidates.append((start, text[start:end]))
+
+    candidates.sort(key=lambda c: c[0])
+    return [candidate for _, candidate in candidates]
+
+
 def _extract_desk_note_json_text(stripped: str) -> str | None:
     """Locate the substring of `stripped` most likely to be the DeskNote JSON payload.
 
     The system prompt asks for bare JSON with no surrounding prose or markdown
     fences, but the model does not always comply (BLUEPRINT.md §5.2 is a
-    request, not a guarantee -- parsing here must be defensive). Tries, in
-    order:
+    request, not a guarantee -- parsing here must be defensive). Collects
+    every JSON-shaped candidate in the text (`_iter_json_candidates`: fenced
+    blocks and bare brace-balanced spans, in document order) and picks among
+    them:
 
-    1. If `stripped` already looks like raw JSON (starts with "{"), use it
-       as-is -- unvalidated, since a malformed-but-JSON-shaped response
-       (e.g. "{not valid json") should still go through `_try_parse_desk_note`
-       and the repair round-trip, not be misclassified as out-of-scope.
-    2. A ```json ... ``` or ``` ... ``` fenced code block, if its contents
-       parse as JSON.
-    3. The substring between the first "{" and the last "}" in the text, if
-       it parses as JSON.
+    1. Among candidates that parse as JSON *and* validate against the
+       DeskNote schema, the last one in document order -- models write a
+       draft, then the final version; the ticket T10c real-world case is
+       exactly this, an abridged (invalid-JSON) fenced draft followed by the
+       complete note as bare JSON.
+    2. Failing that, among candidates that merely parse as JSON (schema
+       validation failed, e.g. a genuinely malformed note), the last one --
+       preserves the pre-existing behavior of handing a not-quite-right note
+       to the one-shot repair round-trip rather than discarding it.
+    3. Failing that, if `stripped` itself looks like raw JSON (starts with
+       "{"), return it as-is unvalidated -- a malformed-but-JSON-shaped
+       response with no balanced closing brace at all (e.g. "{not valid
+       json", truncated mid-object) still has no candidate from step 1/2 to
+       offer, but should still go through the repair round-trip rather than
+       be misclassified as out-of-scope.
 
-    Returns None if none of the above yields a JSON-parseable candidate, in
-    which case the response is classified as out-of-scope.
+    Returns None if nothing above applies, in which case the response is
+    classified as out-of-scope.
     """
+    candidates = _iter_json_candidates(stripped)
+
+    json_parseable: list[str] = []
+    valid_desk_notes: list[str] = []
+    for candidate in candidates:
+        try:
+            data = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        json_parseable.append(candidate)
+        try:
+            DeskNote.model_validate(data)
+        except ValidationError:
+            continue
+        valid_desk_notes.append(candidate)
+
+    if valid_desk_notes:
+        return valid_desk_notes[-1]
+    if json_parseable:
+        return json_parseable[-1]
     if stripped.startswith("{"):
         return stripped
-
-    fence_match = _FENCE_RE.search(stripped)
-    if fence_match:
-        candidate = fence_match.group(1).strip()
-        try:
-            json.loads(candidate)
-        except json.JSONDecodeError:
-            pass
-        else:
-            return candidate
-
-    first_brace = stripped.find("{")
-    last_brace = stripped.rfind("}")
-    if first_brace != -1 and last_brace > first_brace:
-        candidate = stripped[first_brace : last_brace + 1]
-        try:
-            json.loads(candidate)
-        except json.JSONDecodeError:
-            pass
-        else:
-            return candidate
-
     return None
 
 
@@ -481,6 +580,38 @@ def _try_parse_desk_note(
     except ValidationError as exc:
         return None, str(exc)
     return note.model_copy(update={"tool_trajectory": list(tool_trajectory)}), None
+
+
+def try_recover_desk_note_from_text(text: str, tool_trajectory: list[str]) -> DeskNote | None:
+    """Best-effort DeskNote recovery from arbitrary final-turn `text` (Ticket T10c P1).
+
+    Public (unlike the other helpers in this module) because `evals.run.regrade_dir`
+    calls it: a trace's persisted `run_end.out_of_scope` text is the model's raw
+    final response, saved verbatim even on a run that was originally
+    classified as out-of-scope. If a later fix to `_extract_desk_note_json_text`'s
+    candidate collection means that same text actually contains a valid
+    DeskNote after all (this was exactly the T10c real-world case: an
+    abridged, invalid-JSON draft in a fence followed by the complete note as
+    bare JSON, which the pre-fix single-candidate extraction couldn't find),
+    `--regrade` can recover it and grade the run as if parsing had succeeded
+    the first time -- with no new API call, since the raw text was already
+    captured.
+
+    `tool_trajectory` must be supplied by the caller (reconstructed from the
+    trace's own `tool_call` events) rather than read off the parsed JSON: the
+    model's own output always leaves that field empty by convention (see
+    `DeskNote.tool_trajectory`'s docstring) -- only the trace itself knows
+    what was actually dispatched.
+
+    Returns None if `text` still doesn't yield a valid DeskNote even under
+    the current extraction/validation logic -- a genuine out-of-scope
+    response, not just a parsing miss.
+    """
+    json_text = _extract_desk_note_json_text(text.strip())
+    if json_text is None:
+        return None
+    note, _error = _try_parse_desk_note(json_text, tool_trajectory)
+    return note
 
 
 def _budget_exceeded_result(

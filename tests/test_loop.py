@@ -345,6 +345,74 @@ def test_desk_note_wrapped_in_bare_json_fence_is_classified_as_note():
     assert client.messages.create.call_count == 1
 
 
+# --- 7c2. abridged-draft-fence + full JSON outside: last valid candidate wins ---
+# (Ticket T10c P1 -- the real case from evals/runs/20260711T143940Z: the model
+# writes a first, abridged attempt inside a fence with literal "..." placeholders
+# (invalid JSON on its own), then the complete DeskNote as bare JSON right after
+# the closing fence, no fence around it. A naive first-"{"-to-last-"}" span
+# swallows both and parses as nothing.)
+
+
+def test_abridged_fenced_draft_then_bare_full_json_picks_the_full_one():
+    registry = ToolRegistry()
+    client = MagicMock()
+    abridged = '{\n  "title": "5Y CMS 30Y-2Y Steepener Coupon",\n  ...\n}'
+    text = (
+        "The desk intuition is directionally right but a few basis points off. "
+        f"Here is the result:\n\n```\n{abridged}\n```\n\n{VALID_NOTE_JSON}"
+    )
+    client.messages.create.return_value = _message([_text_block(text)])
+    llm_client = LLMClient(client=client)
+
+    result = run(
+        "check the desk estimate", None, Budget(), registry=registry, llm_client=llm_client
+    )
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert result.note.title == "5Y EUR swap rate"
+    assert client.messages.create.call_count == 1
+
+
+def test_abridged_json_fenced_draft_then_bare_full_json_picks_the_full_one():
+    registry = ToolRegistry()
+    client = MagicMock()
+    abridged = (
+        '{\n  "title": "5Y CMS 30Y-2Y Steepener Coupon",\n  "key_numbers": [...],\n'
+        '  "analysis": "...",\n  ...\n}'
+    )
+    text = (
+        "All numbers in hand. Here is the desk note:\n\n"
+        f"```json\n{abridged}\n```\n\n{VALID_NOTE_JSON}"
+    )
+    client.messages.create.return_value = _message([_text_block(text)])
+    llm_client = LLMClient(client=client)
+
+    result = run("give me the note", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert result.note.title == "5Y EUR swap rate"
+    assert client.messages.create.call_count == 1
+
+
+def test_two_valid_desk_notes_draft_then_final_picks_the_last_one():
+    """When both a draft and a final are independently valid DeskNote JSON, take the last."""
+    registry = ToolRegistry()
+    client = MagicMock()
+    draft_note = json.loads(VALID_NOTE_JSON)
+    draft_note["title"] = "DRAFT -- 5Y EUR swap rate"
+    text = f"{json.dumps(draft_note)}\n\n{VALID_NOTE_JSON}"
+    client.messages.create.return_value = _message([_text_block(text)])
+    llm_client = LLMClient(client=client)
+
+    result = run("give me the note", None, Budget(), registry=registry, llm_client=llm_client)
+
+    assert result.status == "ok"
+    assert result.note is not None
+    assert result.note.title == "5Y EUR swap rate"
+
+
 # --- 7d. stray braces that don't form valid JSON: still out-of-scope, no crash --
 
 

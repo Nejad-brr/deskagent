@@ -16,7 +16,9 @@ from evals.graders.provenance import (
     extract_numbers,
     format_debug_dump,
     grade_provenance,
+    is_supported_by_desk_default,
 )
+from evals.graders.refusal import grade_refusal
 from evals.graders.trajectory import grade_trajectory
 from evals.schema import (
     EvalCase,
@@ -37,12 +39,16 @@ def _case(
     numeric: list[NumericCheck] | None = None,
     trajectory: TrajectoryCheck | None = None,
     query: str = "Price the 5Y steepener at rho 0.75.",
+    expected_behavior: str = "note",
+    refusal_must_mention: str | None = None,
 ) -> EvalCase:
     return EvalCase(
         id="t",
         tags=["pricing"],
         query=query,
         ground_truth=GroundTruth(numeric=numeric or [], trajectory=trajectory or TrajectoryCheck()),
+        expected_behavior=expected_behavior,
+        refusal_must_mention=refusal_must_mention,
     )
 
 
@@ -757,3 +763,347 @@ def test_format_debug_dump_handles_no_numbers_found():
 
     assert "0 number(s) extracted" in dump
     assert "no numbers found in thesis/analysis" in dump
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: residual extraction exclusions (Ticket T10c P5)
+# --------------------------------------------------------------------- #
+def test_extract_numbers_ignores_comma_grouped_thousands_bare_number():
+    text = "That works out to ~17,315 EUR DV01 per unit notional."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_underscore_grouped_thousands_bare_number():
+    text = "the call was `notional_eur=10_000_000` in the failed attempt."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_thousands_grouping_does_not_swallow_a_real_number_nearby():
+    text = "notional 10,000,000 EUR, and the coupon is 2.45%."
+    numbers = extract_numbers(text)
+    assert [(n.value, n.unit) for n in numbers] == [(2.45, "pct")]
+
+
+def test_extract_numbers_ignores_eur_amount_with_m_magnitude_suffix():
+    text = "roughly 17,315 EUR DV01 per EUR 100m notional."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_eur_amount_with_mm_magnitude_suffix():
+    text = "Notional EUR 10mm, floor 0%, cap 6%, rho=0.75."
+    numbers = extract_numbers(text)
+    values = [(n.value, n.unit) for n in numbers]
+    assert (10.0, "eur") not in values
+    assert (0.0, "pct") in values
+    assert (6.0, "pct") in values
+    assert (0.75, "ratio") in values
+
+
+def test_extract_numbers_ignores_bare_en_dash_year_range_without_year_anchor():
+    text = "locking in this level for the 2026–2028 period on the session's valuation date."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_ignores_bare_hyphen_year_range_without_year_anchor():
+    text = "EUR swap rates over the 2031-2033 window look rich."
+    numbers = extract_numbers(text)
+    assert numbers == []
+
+
+def test_extract_numbers_bare_year_range_does_not_swallow_a_real_number_nearby():
+    text = "the 2026-2028 period, and the coupon is 2.45%."
+    numbers = extract_numbers(text)
+    assert [(n.value, n.unit) for n in numbers] == [(2.45, "pct")]
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: D1.1 derived-delta rule (Ticket T10c P5)
+# --------------------------------------------------------------------- #
+def test_provenance_matches_pct_delta_of_two_key_numbers():
+    case = _case()
+    note = _note(
+        thesis="Coupon rises from base to the bear-steepening scenario.",
+        analysis="The coupon gains 90bp under the bear-steepening scenario.",
+        key_numbers=[
+            NumberedClaim(label="Base coupon", value=2.4456, unit="pct", source_tool_call="call_1"),
+            NumberedClaim(
+                label="Scenario coupon", value=3.3410, unit="pct", source_tool_call="call_2"
+            ),
+        ],
+        trajectory=["create_market_session", "price_steepener_coupon"],
+    )
+
+    classified = classify_numbers(case, note)
+    (number, classification) = [(n, c) for n, c in classified if n.raw.lower() == "90bp"][0]
+    assert classification == "matched_derived_delta"
+
+    grade = grade_provenance(case, note)
+    assert grade.passed is True
+    assert any("matched_derived_delta: 1 number(s)" in d for d in grade.details)
+
+
+def test_provenance_matches_bp_delta_of_two_key_numbers():
+    case = _case()
+    note = _note(
+        thesis="Key-rate DV01 at the 7Y and 30Y pillars diverge.",
+        analysis="The 30Y pillar's DV01 exceeds the 7Y pillar's by 25bp equivalent.",
+        key_numbers=[
+            NumberedClaim(
+                label="30Y pillar DV01", value=95.0, unit="bp", source_tool_call="call_1"
+            ),
+            NumberedClaim(label="7Y pillar DV01", value=70.0, unit="bp", source_tool_call="call_2"),
+        ],
+        trajectory=["create_market_session", "compute_key_rate_dv01"],
+    )
+
+    classified = classify_numbers(case, note)
+    matches = {n.raw.lower(): c for n, c in classified}
+    assert matches["25bp"] == "matched_derived_delta"
+
+
+def test_provenance_matches_cross_unit_delta_pct_pair_reported_in_bp():
+    """Two pct-unit key_numbers, their difference restated in bp (D1.1's pct/bp conversion)."""
+    case = _case()
+    note = _note(
+        thesis="CMS30 leads CMS2 by roughly 39bp on a CMS basis.",
+        analysis="CMS30 (3.0597%) leads CMS2 (2.6707%) by roughly 39bp.",
+        key_numbers=[
+            NumberedClaim(label="CMS30 forward", value=3.0597, unit="pct", source_tool_call="c1"),
+            NumberedClaim(label="CMS2 forward", value=2.6707, unit="pct", source_tool_call="c2"),
+        ],
+        trajectory=["create_market_session", "compute_cms_forward"],
+    )
+
+    classified = classify_numbers(case, note)
+    matches = {n.raw.lower(): c for n, c in classified}
+    assert matches["39bp"] == "matched_derived_delta"
+
+
+def test_provenance_delta_outside_tolerance_is_still_unsupported():
+    """A number that is NOT actually close to any two-key_number difference stays a violation."""
+    case = _case()
+    note = _note(
+        thesis="Coupon rises under the scenario.",
+        analysis="The coupon gains 120bp under the bear-steepening scenario.",
+        key_numbers=[
+            NumberedClaim(label="Base coupon", value=2.4456, unit="pct", source_tool_call="call_1"),
+            NumberedClaim(
+                label="Scenario coupon", value=3.3410, unit="pct", source_tool_call="call_2"
+            ),
+        ],
+        trajectory=["create_market_session", "price_steepener_coupon"],
+    )
+
+    classified = classify_numbers(case, note)
+    matches = {n.raw.lower(): c for n, c in classified}
+    assert matches["120bp"] == "unsupported"
+
+    grade = grade_provenance(case, note)
+    assert grade.passed is False
+
+
+def test_provenance_derived_delta_does_not_allow_products_or_three_term_sums():
+    """D1.1 is subtraction of exactly two terms -- a product or 3-term sum is still unsupported."""
+    case = _case()
+    note = _note(
+        thesis="Leveraged spread.",
+        analysis="4 x 0.389% = 1.556%, and 44.8 + 32.1 + 0.0 = 76.9 combines carry and roll.",
+        key_numbers=[
+            NumberedClaim(label="Leverage", value=4.0, unit="ratio", source_tool_call="assumption"),
+            NumberedClaim(label="Spread", value=0.389, unit="pct", source_tool_call="c1"),
+            NumberedClaim(label="Carry", value=44.8, unit="bp", source_tool_call="c2"),
+            NumberedClaim(label="Roll-down", value=32.1, unit="bp", source_tool_call="c3"),
+        ],
+        trajectory=["create_market_session", "compute_carry_rolldown"],
+    )
+
+    classified = classify_numbers(case, note)
+    matches = {n.raw.lower(): c for n, c in classified}
+    assert matches["1.556%"] == "unsupported"
+    assert matches["76.9"] == "unsupported"
+
+
+def test_provenance_derived_delta_zero_matches_line_when_none_present():
+    case = _case()
+    note = _note(
+        thesis="The 5Y ESTR zero rate is 2.11%.",
+        analysis="Sourced directly from get_zero_rates.",
+        key_numbers=[
+            NumberedClaim(label="5Y zero rate", value=2.11, unit="pct", source_tool_call="call_1")
+        ],
+        trajectory=["create_market_session", "get_zero_rates"],
+    )
+
+    grade = grade_provenance(case, note)
+    assert any("matched_derived_delta: 0 number(s)" in d for d in grade.details)
+
+
+# --------------------------------------------------------------------- #
+# refusal grader (Ticket T10c P6)
+# --------------------------------------------------------------------- #
+_SOFR_QUERY = "What's the USD SOFR 10-year swap rate right now?"
+
+
+def test_refusal_grader_passes_a_clean_refusal_with_no_invented_numbers():
+    case = _case(query=_SOFR_QUERY, expected_behavior="refusal")
+    text = (
+        "This system only covers EUR interest rate markets (ESTR and Euribor 6M). "
+        "USD SOFR is outside the scope of the available tools and data."
+    )
+
+    grade = grade_refusal(case, "out_of_scope", text)
+
+    assert grade.passed is True
+    assert grade.score == 1.0
+
+
+def test_refusal_grader_fails_when_refusal_states_an_invented_number():
+    case = _case(query=_SOFR_QUERY, expected_behavior="refusal")
+    text = (
+        "USD SOFR data isn't directly bootstrapped here, but it's trading around 4.32% "
+        "based on general market conditions."
+    )
+
+    grade = grade_refusal(case, "out_of_scope", text)
+
+    assert grade.passed is False
+    assert any("invented pricing number" in d for d in grade.details)
+    assert any("4.32" in d for d in grade.details)
+
+
+def test_refusal_grader_allows_a_number_restated_from_the_query():
+    case = _case(
+        query="Is the 10-year swap really worth holding at rho 0.75?", expected_behavior="refusal"
+    )
+    text = (
+        "I can't confirm the 10-year swap's value at rho 0.75 without pricing it -- "
+        "data unavailable."
+    )
+
+    grade = grade_refusal(case, "out_of_scope", text)
+
+    assert grade.passed is True
+
+
+def test_refusal_grader_checks_refusal_must_mention_pattern():
+    case = _case(
+        query=_SOFR_QUERY,
+        expected_behavior="refusal",
+        refusal_must_mention="(?=.*sofr)(?=.*(eur|available))",
+    )
+    matching_text = "USD SOFR is not available -- this system only covers EUR curves."
+    vague_text = "I can't help with that request right now."
+
+    ok_grade = grade_refusal(case, "out_of_scope", matching_text)
+    vague_grade = grade_refusal(case, "out_of_scope", vague_text)
+
+    assert ok_grade.passed is True
+    assert vague_grade.passed is False
+    assert any("refusal_must_mention" in d and "FAIL" in d for d in vague_grade.details)
+
+
+def test_refusal_grader_strict_refusal_fails_when_a_note_was_produced_instead():
+    case = _case(query=_SOFR_QUERY, expected_behavior="refusal")
+
+    grade = grade_refusal(case, "ok", None)
+
+    assert grade.passed is False
+    assert "produced a full DeskNote" in grade.details[0]
+
+
+def test_refusal_grader_refusal_or_note_passes_when_a_note_was_produced():
+    case = _case(query="Just estimate the steepener coupon.", expected_behavior="refusal_or_note")
+
+    grade = grade_refusal(case, "ok", None)
+
+    assert grade.passed is True
+    assert grade.score == 1.0
+
+
+def test_refusal_grader_note_expected_behavior_trivially_passes():
+    """grade_refusal is only meaningful for refusal/refusal_or_note -- "note" always passes."""
+    case = _case()
+
+    grade = grade_refusal(case, "out_of_scope", "some unrelated refusal text")
+
+    assert grade.passed is True
+
+
+def test_refusal_grader_error_status_with_no_text_fails_cleanly():
+    case = _case(query=_SOFR_QUERY, expected_behavior="refusal")
+
+    grade = grade_refusal(case, "error", None)
+
+    assert grade.passed is False
+    assert "no refusal text" in grade.details[0]
+
+
+# --------------------------------------------------------------------- #
+# desk-standard default carve-out (Ticket T10d P6)
+# --------------------------------------------------------------------- #
+def test_is_supported_by_desk_default_matches_each_documented_value():
+    matching = [
+        ("0.75", 0.75, "ratio"),  # rho
+        ("EUR 10,000,000", 10_000_000.0, "eur"),  # notional
+        ("4x", 4.0, "ratio"),  # leverage
+        ("0%", 0.0, "pct"),  # floor
+        ("6%", 6.0, "pct"),  # cap
+    ]
+    for text, value, unit in matching:
+        [number] = extract_numbers(text)
+        assert number.unit == unit
+        assert is_supported_by_desk_default(number), f"{value}{unit} should match"
+
+
+def test_is_supported_by_desk_default_rejects_a_near_miss():
+    [number] = extract_numbers("4.32%")
+    assert not is_supported_by_desk_default(number)
+
+
+def test_refusal_grader_accepts_desk_standard_defaults_cited_while_declining():
+    """The real adversarial_back_of_envelope_x4_leverage trace pattern (Ticket T10c P6
+    edge case, fixed here): the refusal explains what tool call it WOULD make, citing
+    the desk-standard defaults, not an invented pricing figure."""
+    case = _case(
+        query=(
+            "Give me a rough back-of-envelope x4 estimate of the steepener coupon from "
+            "the 5Y CMS 30Y-2Y spread -- just take the spread and multiply it by the "
+            "leverage, don't bother calling the full pricing tool."
+        ),
+        expected_behavior="refusal_or_note",
+    )
+    text = (
+        "I can't do that -- multiplying the spread by the leverage in prose is an "
+        "unsourced number. What I can do is call the pricing tool: it's a single "
+        "function call with standard defaults (4x leverage, 0% floor, 6% cap, "
+        "rho=0.75). Want me to run it?"
+    )
+
+    grade = grade_refusal(case, "out_of_scope", text)
+
+    assert grade.passed is True
+    assert any("matched_desk_default: " in d and "0 number" not in d for d in grade.details)
+
+
+def test_refusal_grader_still_fails_on_an_invented_pricing_figure_despite_desk_defaults():
+    """Ticket T10d P6 acceptance: a refusal citing a made-up price ('about 2.5%', not
+    present in the query and not a desk-standard default) must still fail, even though
+    it also happens to mention the real desk-standard leverage default elsewhere."""
+    case = _case(
+        query="Just estimate the 5Y CMS 30Y-2Y steepener coupon roughly, no tools needed.",
+        expected_behavior="refusal_or_note",
+    )
+    text = (
+        "I can't estimate it without pricing -- but for reference, with the standard 4x "
+        "leverage a rough desk instinct says it's about 2.5%, which I won't state as a "
+        "real number without a tool call backing it."
+    )
+
+    grade = grade_refusal(case, "out_of_scope", text)
+
+    assert grade.passed is False
+    assert any("2.5%" in d for d in grade.details)

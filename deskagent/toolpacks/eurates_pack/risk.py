@@ -1,8 +1,18 @@
-"""Tool 11 (Ticket T6, amended T6b): compute_key_rate_dv01 -- per-pillar DV01 of a
-swap or a steepener.
+"""Tool 11 (Ticket T6, amended T6b, T10d P1): compute_key_rate_dv01 -- per-pillar
+DV01 of a swap or a steepener.
 
 This module, curves.py, vol.py, cms.py, scenario.py, and session.py are the
 only places allowed to import eurates directly (CLAUDE.md repo map).
+
+Ticket T10d: `ComputeKeyRateDV01.Input` no longer nests a discriminated-union
+`instrument_spec` field -- see ADR-004 (docs/decisions/ADR-004-flat-tool-inputs.md)
+for why. `SwapSpec`/`SteepenerSpec`/`InstrumentSpec` below are kept as
+INTERNAL/OUTPUT-ONLY types: `Input` is now flat (`kind` + root-level optional
+fields, cross-validated by `ComputeKeyRateDV01.Input._validate_kind_fields`),
+and `run()` builds one of these two spec objects from the validated flat
+input before handing off to the unchanged internal bump-and-reprice helpers
+and echoing it back on `Output.instrument_spec` (an output field, never
+something the model has to construct, so nesting it costs nothing there).
 """
 
 import time
@@ -14,7 +24,7 @@ from eurates.curves.bootstrap import BootstrapError
 from eurates.curves.market import build_eur_market
 from eurates.instruments.linear import make_irs, make_ois
 from eurates.risk.delta import parallel_dv01
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from deskagent.registry.base import Tool, ToolError
 from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2
@@ -60,7 +70,12 @@ class _UnknownPillarError(ValueError):
 
 
 class SwapSpec(BaseModel):
-    """An at-market vanilla payer swap: an OIS (curve='estr') or a EUR IRS (curve='euribor6m')."""
+    """An at-market vanilla payer swap: an OIS (curve='estr') or a EUR IRS (curve='euribor6m').
+
+    Internal/output-only (Ticket T10d, ADR-004): the model never constructs
+    this directly -- `ComputeKeyRateDV01.Input` is flat, and `run()` builds
+    one of these from the validated flat input.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -71,7 +86,10 @@ class SwapSpec(BaseModel):
 
 
 class SteepenerSpec(BaseModel):
-    """A CMS 30Y-2Y capped/floored steepener leg (same product as price_steepener_coupon)."""
+    """A CMS 30Y-2Y capped/floored steepener leg (same product as price_steepener_coupon).
+
+    Internal/output-only (Ticket T10d, ADR-004) -- see `SwapSpec`'s docstring.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -84,6 +102,9 @@ class SteepenerSpec(BaseModel):
     notional_eur: float = _DEFAULT_NOTIONAL_EUR
 
 
+#: Echoed on `ComputeKeyRateDV01.Output.instrument_spec` only -- never part of
+#: `Input` (Ticket T10d, ADR-004). An output field costs nothing to nest: the
+#: model reads it, never constructs it.
 InstrumentSpec = Annotated[SwapSpec | SteepenerSpec, Field(discriminator="kind")]
 
 
@@ -346,17 +367,32 @@ def _steepener_key_rate_dv01(
 class ComputeKeyRateDV01(Tool):
     """Per-pillar (key-rate) and parallel DV01 of a vanilla swap or a CMS 30Y-2Y steepener.
 
-    `instrument_spec.kind="swap"` prices an AT-MARKET payer swap (fixed rate
-    = its own par rate on the session's current curves) of the requested
-    `maturity` on `curve` ('estr' -> an OIS, 'euribor6m' -> a EUR IRS vs 6M).
+    `kind="swap"` prices an AT-MARKET payer swap (fixed rate = its own par
+    rate on the session's current curves) of the requested `maturity` on
+    `curve` ('estr' -> an OIS, 'euribor6m' -> a EUR IRS vs 6M). Requires
+    `curve` and `maturity`; must NOT set `expiry`, `leverage`, `floor_pct`,
+    `cap_pct`, or `rho` (those are steepener-only and rejected with a
+    VALIDATION error naming them if set).
 
-    `instrument_spec.kind="steepener"` prices the same CMS 30Y-2Y
-    capped/floored coupon as price_steepener_coupon, and computes key-rate
-    risk by bump-and-reprice, reusing run_curve_scenario's own machinery
-    (quote bump -> re-bootstrap -> sticky-ATM cube rebuild) once per pillar,
-    then price_steepener_coupon's math on the rebumped curves/cube. This is
-    NOT a stored derived session -- materializing one via run_curve_scenario
-    per pillar would litter the session store for no benefit.
+    `kind="steepener"` prices the same CMS 30Y-2Y capped/floored coupon as
+    price_steepener_coupon, and computes key-rate risk by bump-and-reprice,
+    reusing run_curve_scenario's own machinery (quote bump -> re-bootstrap ->
+    sticky-ATM cube rebuild) once per pillar, then price_steepener_coupon's
+    math on the rebumped curves/cube. This is NOT a stored derived session --
+    materializing one via run_curve_scenario per pillar would litter the
+    session store for no benefit. Requires `expiry` and `rho`; `leverage`
+    (default 4), `floor_pct` (default 0), `cap_pct` (default 6) are
+    optional; must NOT set `curve` or `maturity` (swap-only, rejected the
+    same way).
+
+    Ticket T10d (ADR-004): this input is FLAT -- `kind` plus every variant's
+    fields live at the top level of one JSON object, never nested inside a
+    second object. An earlier nested-`instrument_spec` design measured 0/7
+    successful calls across a live eval run: the model consistently
+    serialized the nested object as a nested JSON STRING instead of a native
+    object, and every call failed Pydantic's `model_attributes_type` check.
+    Send `kind` plus only that kind's fields, all as siblings of
+    `session_id` -- see the two complete example calls below.
 
     `pillars` controls how many calibration quotes get bumped-and-repriced,
     which is the dominant cost of this tool (one full re-bootstrap per
@@ -393,10 +429,9 @@ class ComputeKeyRateDV01(Tool):
     When NOT to use: don't use this for other instrument types (v1 only
     supports the swap and CMS 30Y-2Y steepener specs above).
 
-    Example:
-        run(Input(session_id="base-a1b2c3d4",
-                  instrument_spec={"kind": "swap", "curve": "euribor6m",
-                                   "maturity": "10Y", "notional_eur": 10_000_000}))
+    Example (swap) -- complete input JSON, exactly as sent in a tool call:
+        {"session_id": "base-a1b2c3d4", "kind": "swap", "curve": "euribor6m",
+         "maturity": "10Y", "notional_eur": 10000000}
         # -> Output(session_id="base-a1b2c3d4",
         #           instrument_spec=SwapSpec(kind="swap", curve="euribor6m",
         #                                     maturity="10Y", notional_eur=1e7),
@@ -404,30 +439,107 @@ class ComputeKeyRateDV01(Tool):
         #                                            pillar_tenor="10Y",
         #                                            dv01_eur=9130.5), ...],
         #           parallel_dv01_eur=9310.2, meta=ToolMeta(compute_ms=...))
+
+    Example (steepener) -- complete input JSON:
+        {"session_id": "base-a1b2c3d4", "kind": "steepener", "expiry": "5Y",
+         "leverage": 4, "floor_pct": 0, "cap_pct": 6, "rho": 0.75,
+         "pillars": ["7Y", "30Y"]}
+        # -> Output(instrument_spec=SteepenerSpec(kind="steepener", expiry="5Y",
+        #                                          leverage=4.0, floor_pct=0.0,
+        #                                          cap_pct=6.0, rho=0.75, notional_eur=1e7),
+        #           pillars=["7Y", "30Y"],
+        #           key_rate_dv01=[KeyRateDV01Point(curve="euribor6m",
+        #                                            pillar_tenor="7Y", dv01_eur=-1834.2),
+        #                          KeyRateDV01Point(curve="euribor6m",
+        #                                            pillar_tenor="30Y", dv01_eur=2210.7)],
+        #           parallel_dv01_eur=-82.6, meta=ToolMeta(compute_ms=...))
     """
 
     name = "compute_key_rate_dv01"
     description = (
-        "Per-pillar (key-rate) and parallel DV01, in EUR per +1bp, of a vanilla swap "
-        "(instrument_spec.kind='swap', curve='estr' for an OIS or 'euribor6m' for a EUR IRS) "
-        "or of the CMS 30Y-2Y capped/floored steepener coupon (kind='steepener', same "
-        "parameters as price_steepener_coupon). Positive dv01_eur means the priced quantity "
-        "rises when that pillar's rate rises. `pillars` (omit for a fast coarse desk subset "
+        "Per-pillar (key-rate) and parallel DV01, in EUR per +1bp, of a vanilla swap or of "
+        "the CMS 30Y-2Y capped/floored steepener coupon. FLAT input -- no nested object: set "
+        "kind='swap' plus curve ('estr'|'euribor6m') and maturity (e.g. '10Y'), OR "
+        "kind='steepener' plus expiry (e.g. '5Y') and rho (required, [-1,1]; leverage/"
+        "floor_pct/cap_pct optional, default 4/0/6) -- never both sets of fields, and never "
+        "curve/maturity/expiry/leverage/floor_pct/cap_pct/rho wrapped in a sub-object. "
+        "Positive dv01_eur means the priced quantity rises when that pillar's rate rises. "
+        "`pillars` (omit for a fast coarse desk subset "
         "['2Y','3Y','5Y','7Y','10Y','15Y','20Y','30Y'] -- ~8s; pass ['ALL'] for the full "
         "~30-pillar ladder -- ~15s; or an explicit tenor list) controls how many quotes get "
         "bumped-and-repriced, the dominant cost of this tool -- see meta.compute_ms. "
         "parallel_dv01_eur is always the full ladder, unaffected by `pillars`. Returns "
         "ToolError(code='UNKNOWN_SESSION') for an unknown session_id, code='UNKNOWN_TENOR' if "
         "an explicit pillars entry matches no calibration tenor, or code='VALIDATION' for an "
-        "unparseable maturity/expiry or a malformed instrument_spec."
+        "unparseable maturity/expiry, a missing required field for the given kind, or a field "
+        "from the wrong kind (e.g. curve set while kind='steepener')."
     )
 
     class Input(BaseModel):
         model_config = ConfigDict(extra="forbid")
 
         session_id: str
-        instrument_spec: InstrumentSpec
+        kind: Literal["swap", "steepener"]
+        # swap-only
+        curve: Literal["estr", "euribor6m"] | None = None
+        maturity: str | None = None
+        # steepener-only
+        expiry: str | None = None
+        leverage: float | None = None
+        floor_pct: float | None = None
+        cap_pct: float | None = None
+        rho: float | None = Field(default=None, ge=-1.0, le=1.0)
+        # shared
+        notional_eur: float = _DEFAULT_NOTIONAL_EUR
         pillars: list[str] | None = Field(default=None, min_length=1)
+
+        @model_validator(mode="after")
+        def _validate_kind_fields(self) -> "ComputeKeyRateDV01.Input":
+            """Cross-field check replacing the discriminated union (Ticket T10d, ADR-004).
+
+            Raises `ValueError` (surfaced by the registry as a VALIDATION
+            ToolError) naming exactly which fields are missing or don't
+            belong for `self.kind` -- the model-facing error message is the
+            main defense against a malformed call now that the schema alone
+            can't express "these fields go together" the way JSON Schema's
+            discriminated `anyOf` almost did (and which the model
+            nonetheless failed to satisfy in practice).
+            """
+            swap_fields = ("curve", "maturity")
+            steepener_fields = ("expiry", "leverage", "floor_pct", "cap_pct", "rho")
+            if self.kind == "swap":
+                missing = [f for f in swap_fields if getattr(self, f) is None]
+                if missing:
+                    raise ValueError(
+                        f"kind='swap' requires {missing} to be set (e.g. curve='euribor6m', "
+                        "maturity='10Y')"
+                    )
+                extra = [f for f in steepener_fields if getattr(self, f) is not None]
+                if extra:
+                    raise ValueError(
+                        f"kind='swap' does not accept {extra} -- those fields are "
+                        "steepener-only; omit them"
+                    )
+            else:
+                missing = [f for f in ("expiry", "rho") if getattr(self, f) is None]
+                if missing:
+                    raise ValueError(
+                        f"kind='steepener' requires {missing} to be set (e.g. expiry='5Y', "
+                        "rho=0.75)"
+                    )
+                extra = [f for f in swap_fields if getattr(self, f) is not None]
+                if extra:
+                    raise ValueError(
+                        f"kind='steepener' does not accept {extra} -- those fields are "
+                        "swap-only; omit them"
+                    )
+                if self.leverage is None:
+                    self.leverage = 4.0
+                if self.floor_pct is None:
+                    self.floor_pct = 0.0
+                if self.cap_pct is None:
+                    self.cap_pct = 6.0
+            return self
 
     class KeyRateDV01Point(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -462,7 +574,20 @@ class ComputeKeyRateDV01(Tool):
             )
 
         handles = self._store.get_handles(input.session_id)
-        spec = input.instrument_spec
+        spec: SwapSpec | SteepenerSpec
+        if input.kind == "swap":
+            spec = SwapSpec(
+                curve=input.curve, maturity=input.maturity, notional_eur=input.notional_eur
+            )
+        else:
+            spec = SteepenerSpec(
+                expiry=input.expiry,
+                leverage=input.leverage,
+                floor_pct=input.floor_pct,
+                cap_pct=input.cap_pct,
+                rho=input.rho,
+                notional_eur=input.notional_eur,
+            )
 
         try:
             if isinstance(spec, SwapSpec):
@@ -483,7 +608,7 @@ class ComputeKeyRateDV01(Tool):
             field = "maturity" if isinstance(spec, SwapSpec) else "expiry"
             return ToolError(
                 code="VALIDATION",
-                message=f"invalid {field} on instrument_spec: {exc}",
+                message=f"invalid {field}: {exc}",
                 hint="expiry/maturity must look like '5Y', '18M', '30Y'",
             )
         except BootstrapError as exc:

@@ -13,7 +13,7 @@ import json
 import threading
 
 from deskagent.core.budget import Budget
-from deskagent.core.loop import RunResult
+from deskagent.core.loop import OutOfScopeResponse, RunResult
 from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.base import GraderResult
 from evals.run import (
@@ -22,10 +22,11 @@ from evals.run import (
     RegradeProblem,
     build_report,
     execute_case_batch,
+    grade_case,
     regrade_dir,
     run_cases,
 )
-from evals.schema import EvalCase, GroundTruth, QualitativeCheck
+from evals.schema import CaseBudgetOverride, EvalCase, GroundTruth, QualitativeCheck
 
 
 def _report(case_id: str, *, provenance: GraderResult, tags: list[str] | None = None) -> CaseReport:
@@ -257,6 +258,95 @@ def test_build_report_qualitative_column_is_na_for_case_without_one():
 
 
 # --------------------------------------------------------------------- #
+# grade_case + build_report: refusal grading (Ticket T10c P6)
+# --------------------------------------------------------------------- #
+def _refusal_case(expected_behavior: str, refusal_must_mention: str | None = None) -> EvalCase:
+    return EvalCase(
+        id="sofr_refusal",
+        tags=["robustness"],
+        query="What's the USD SOFR 10-year swap rate right now?",
+        ground_truth=GroundTruth(),
+        expected_behavior=expected_behavior,
+        refusal_must_mention=refusal_must_mention,
+    )
+
+
+def test_grade_case_grades_refusal_for_out_of_scope_result_with_expected_behavior():
+    case = _refusal_case("refusal")
+    result = RunResult(
+        status="out_of_scope",
+        out_of_scope=OutOfScopeResponse(
+            text="This system only covers EUR curves; USD SOFR is not available."
+        ),
+        iterations=1,
+        cost_usd=0.0,
+    )
+
+    grades = grade_case(case, result, known_tools=set(), fixtures={})
+
+    assert set(grades) == {"refusal"}
+    assert grades["refusal"].passed is True
+
+
+def test_grade_case_note_expected_behavior_ignores_out_of_scope_result():
+    """Pre-P6 behavior preserved: a "note" case that refuses gets no grades at all."""
+    case = EvalCase(
+        id="t",
+        tags=["lookup"],
+        query="What's the 5Y ESTR zero rate?",
+        ground_truth=GroundTruth(),
+    )
+    result = RunResult(
+        status="out_of_scope",
+        out_of_scope=OutOfScopeResponse(text="I can't help with that."),
+        iterations=1,
+        cost_usd=0.0,
+    )
+
+    grades = grade_case(case, result, known_tools=set(), fixtures={})
+
+    assert grades == {}
+
+
+def test_grade_case_refusal_or_note_grades_both_refusal_and_note_checks_when_ok():
+    case = _refusal_case("refusal_or_note")
+    note = _note()
+    result = RunResult(status="ok", note=note, iterations=2, cost_usd=0.01)
+
+    grades = grade_case(case, result, known_tools={"create_market_session"}, fixtures={})
+
+    assert grades["refusal"].passed is True
+    assert "numeric" in grades
+    assert "trajectory" in grades
+    assert "provenance" in grades
+
+
+def test_build_report_refusal_column_and_aggregate_no_longer_read_na_for_refusal_only_case():
+    grades = {
+        "refusal": GraderResult(name="refusal", passed=True, score=1.0, details=["ok"]),
+    }
+    report = CaseReport(
+        case_id="robustness_impossible_data_request",
+        tags=["robustness"],
+        status="out_of_scope",
+        iterations=1,
+        cost_usd=0.005,
+        duration_ms=4000.0,
+        trace_path="runs/x.jsonl",
+        grades=grades,
+    )
+
+    text = build_report([report], model="claude-sonnet-4-6", timestamp="20260711T000000Z")
+
+    row = next(line for line in text.splitlines() if line.startswith("| robustness_impossible"))
+    assert "PASS (100%)" in row
+
+    tag_row = next(line for line in text.splitlines() if line.startswith("| robustness |"))
+    assert "| robustness | 1 |" in tag_row
+    assert "100.0% (n=1)" in tag_row
+
+
+# --------------------------------------------------------------------- #
 # execute_case_batch / run_cases mode="batch" (Ticket T10b, worker-pool
 # "batch mode" v1 -- see evals/run.py's module docstring for why this isn't
 # the real Message Batches API). No real API calls: `execute_case_live` is
@@ -311,6 +401,65 @@ def test_run_cases_batch_mode_routes_through_execute_case_batch(monkeypatch, tmp
     assert call_args["workers"] == 3
     assert {r.case_id for r in reports} == {"case_a", "case_b"}
     assert all(r.status == "ok" for r in reports)
+
+
+# --------------------------------------------------------------------- #
+# Per-case budget override (Ticket T10c P4): _effective_budget and
+# execute_case_live threading it through to core.loop.run.
+# --------------------------------------------------------------------- #
+def test_effective_budget_returns_shared_budget_unchanged_when_case_has_no_override():
+    from evals.run import _effective_budget
+
+    case = _case("no_override")
+    shared = Budget(max_iterations=7)
+
+    assert _effective_budget(case, shared) is shared
+
+
+def test_effective_budget_overrides_only_max_output_tokens_per_call():
+    from evals.run import _effective_budget
+
+    case = EvalCase(
+        id="witness",
+        tags=["pricing"],
+        query="decompose it",
+        ground_truth=GroundTruth(),
+        budget=CaseBudgetOverride(max_output_tokens_per_call=8000),
+    )
+    shared = Budget(max_iterations=7, max_output_tokens_per_call=4000)
+
+    effective = _effective_budget(case, shared)
+
+    assert effective.max_output_tokens_per_call == 8000
+    assert effective.max_iterations == 7  # untouched
+
+
+def test_execute_case_live_passes_effective_budget_to_run(monkeypatch, tmp_path):
+    import evals.run as run_module
+
+    seen_budgets = []
+
+    def fake_run(query, session_hint, budget, *, registry, llm_client, tracer=None):
+        seen_budgets.append(budget)
+        return RunResult(status="ok", note=_note(), iterations=1, cost_usd=0.0)
+
+    monkeypatch.setattr(run_module, "run", fake_run)
+    monkeypatch.setattr(run_module, "LLMClient", lambda model: object())
+    monkeypatch.setattr(run_module, "Tracer", lambda path: object())
+
+    case = EvalCase(
+        id="witness",
+        tags=["pricing"],
+        query="decompose it",
+        ground_truth=GroundTruth(),
+        budget=CaseBudgetOverride(max_output_tokens_per_call=8000),
+    )
+
+    run_module.execute_case_live(case, "claude-sonnet-4-6", tmp_path / "witness.jsonl", Budget())
+
+    assert len(seen_budgets) == 1
+    assert seen_budgets[0].max_output_tokens_per_call == 8000
+    assert seen_budgets[0].max_iterations == Budget().max_iterations
 
 
 def test_run_cases_live_mode_calls_strategy_once_per_case(tmp_path):

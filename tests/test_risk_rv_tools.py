@@ -61,7 +61,9 @@ def swap_dv01(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "swap", "curve": "euribor6m", "maturity": "10Y"},
+            "kind": "swap",
+            "curve": "euribor6m",
+            "maturity": "10Y",
             "pillars": ["ALL"],
         },
     )
@@ -77,7 +79,9 @@ def steepener_dv01(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "steepener", "expiry": "5Y", "rho": 0.75},
+            "kind": "steepener",
+            "expiry": "5Y",
+            "rho": 0.75,
             "pillars": ["ALL"],
         },
     )
@@ -93,7 +97,9 @@ def swap_dv01_default(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "swap", "curve": "euribor6m", "maturity": "10Y"},
+            "kind": "swap",
+            "curve": "euribor6m",
+            "maturity": "10Y",
         },
     )
     assert isinstance(result, ComputeKeyRateDV01.Output)
@@ -108,7 +114,9 @@ def steepener_dv01_default(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "steepener", "expiry": "5Y", "rho": 0.75},
+            "kind": "steepener",
+            "expiry": "5Y",
+            "rho": 0.75,
         },
     )
     assert isinstance(result, ComputeKeyRateDV01.Output)
@@ -179,7 +187,9 @@ def test_estr_swap_default_pillars_only_covers_the_estr_curve(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "swap", "curve": "estr", "maturity": "10Y"},
+            "kind": "swap",
+            "curve": "estr",
+            "maturity": "10Y",
         },
     )
     assert isinstance(result, ComputeKeyRateDV01.Output)
@@ -223,7 +233,9 @@ def test_compute_key_rate_dv01_unknown_pillar_is_unknown_tenor_error(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "swap", "curve": "estr", "maturity": "10Y"},
+            "kind": "swap",
+            "curve": "estr",
+            "maturity": "10Y",
             "pillars": ["17Y"],
         },
     )
@@ -240,7 +252,9 @@ def test_compute_key_rate_dv01_empty_pillars_is_validation_error(registry_and_st
         "compute_key_rate_dv01",
         {
             "session_id": "does-not-matter",
-            "instrument_spec": {"kind": "swap", "curve": "estr", "maturity": "10Y"},
+            "kind": "swap",
+            "curve": "estr",
+            "maturity": "10Y",
             "pillars": [],
         },
     )
@@ -339,7 +353,9 @@ def test_compute_key_rate_dv01_unknown_session_returns_tool_error(registry_and_s
         "compute_key_rate_dv01",
         {
             "session_id": "does-not-exist",
-            "instrument_spec": {"kind": "swap", "curve": "estr", "maturity": "10Y"},
+            "kind": "swap",
+            "curve": "estr",
+            "maturity": "10Y",
         },
     )
 
@@ -352,7 +368,7 @@ def test_compute_key_rate_dv01_unknown_kind_is_validation_error(registry_and_sto
 
     result = registry.dispatch(
         "compute_key_rate_dv01",
-        {"session_id": "does-not-matter", "instrument_spec": {"kind": "bogus"}},
+        {"session_id": "does-not-matter", "kind": "bogus"},
     )
 
     assert isinstance(result, ToolError)
@@ -366,12 +382,35 @@ def test_compute_key_rate_dv01_steepener_missing_rho_is_validation_error(registr
         "compute_key_rate_dv01",
         {
             "session_id": "does-not-matter",
-            "instrument_spec": {"kind": "steepener", "expiry": "5Y"},
+            "kind": "steepener",
+            "expiry": "5Y",
         },
     )
 
     assert isinstance(result, ToolError)
     assert result.code == "VALIDATION"
+
+
+def test_compute_key_rate_dv01_steepener_rejects_swap_only_fields_is_validation_error(
+    registry_and_store,
+):
+    """Ticket T10d: the flat-schema cross-field check (ADR-004), not just presence/absence."""
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "compute_key_rate_dv01",
+        {
+            "session_id": "does-not-matter",
+            "kind": "steepener",
+            "expiry": "5Y",
+            "rho": 0.75,
+            "curve": "estr",
+        },
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+    assert "curve" in result.message
 
 
 @pytest.mark.slow
@@ -382,7 +421,9 @@ def test_compute_key_rate_dv01_bad_maturity_is_validation_error(session):
         "compute_key_rate_dv01",
         {
             "session_id": session_id,
-            "instrument_spec": {"kind": "swap", "curve": "estr", "maturity": "bogus"},
+            "kind": "swap",
+            "curve": "estr",
+            "maturity": "bogus",
         },
     )
 
@@ -474,7 +515,7 @@ def test_nss_fit_residuals_are_small_on_synthetic_market(session, curve):
 
     result = registry.dispatch(
         "analyze_rv_curve",
-        {"session_id": session_id, "params": {"mode": "nss_fit", "curve": curve}},
+        {"session_id": session_id, "mode": "nss_fit", "curve": curve},
     )
     assert isinstance(result, AnalyzeRvCurve.Output)
 
@@ -490,7 +531,7 @@ def test_nss_fit_covers_every_pillar_of_the_curve(session):
 
     result = registry.dispatch(
         "analyze_rv_curve",
-        {"session_id": session_id, "params": {"mode": "nss_fit", "curve": "estr"}},
+        {"session_id": session_id, "mode": "nss_fit", "curve": "estr"},
     )
     handles = store.get_handles(session_id)
     assert {p.tenor for p in result.points} == set(handles.ois_quotes)
@@ -501,7 +542,7 @@ def test_analyze_rv_curve_unknown_session_returns_tool_error(registry_and_store)
 
     result = registry.dispatch(
         "analyze_rv_curve",
-        {"session_id": "does-not-exist", "params": {"mode": "nss_fit", "curve": "estr"}},
+        {"session_id": "does-not-exist", "mode": "nss_fit", "curve": "estr"},
     )
 
     assert isinstance(result, ToolError)
@@ -513,11 +554,27 @@ def test_analyze_rv_curve_malformed_params_is_validation_error(registry_and_stor
 
     result = registry.dispatch(
         "analyze_rv_curve",
-        {"session_id": "does-not-matter", "params": {"mode": "bogus"}},
+        {"session_id": "does-not-matter", "mode": "bogus"},
     )
 
     assert isinstance(result, ToolError)
     assert result.code == "VALIDATION"
+
+
+def test_analyze_rv_curve_nss_fit_rejects_pca_only_fields_is_validation_error(
+    registry_and_store,
+):
+    """Ticket T10d: the flat-schema cross-field check (ADR-004), not just presence/absence."""
+    registry, _store = registry_and_store
+
+    result = registry.dispatch(
+        "analyze_rv_curve",
+        {"session_id": "does-not-matter", "mode": "nss_fit", "curve": "estr", "body_tenor": "10Y"},
+    )
+
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+    assert "body_tenor" in result.message
 
 
 # --------------------------------------------------------------------- #
@@ -531,7 +588,9 @@ def test_analyze_rv_curve_pca_butterfly_is_not_implemented(session):
         "analyze_rv_curve",
         {
             "session_id": session_id,
-            "params": {"mode": "pca_butterfly", "body_tenor": "10Y", "wing_tenors": ["2Y", "30Y"]},
+            "mode": "pca_butterfly",
+            "body_tenor": "10Y",
+            "wing_tenors": ["2Y", "30Y"],
         },
     )
 

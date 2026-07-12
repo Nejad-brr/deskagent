@@ -230,6 +230,14 @@ later without touching tools.
   `add_tenor(valuation_date, N)`, unadjusted (no spot lag, no business-day roll). Instrument
   cashflow dates, by contrast, follow eurates conventions (spot lag and business-day
   adjustment). Tools must never mix the two semantics.
+- **No nested discriminated unions in `Input`** (Ticket T10d, ADR-004 —
+  `docs/decisions/ADR-004-flat-tool-inputs.md`): a variant field like "swap or steepener"
+  models as `kind: Literal[...]` plus every variant's fields flat at the input's root,
+  cross-validated by a `model_validator(mode="after")` that names exactly which fields are
+  missing or don't belong for the given `kind`/`mode`. A nested sub-object measured 0/7
+  successful live calls — the model serialized it as a JSON string instead of a native
+  object every time. `Output` may still nest a variant object freely (the model only reads
+  it, never constructs it).
 
 ### 4.3 The 13 tools (grounded in the actual eurates API)
 
@@ -245,9 +253,9 @@ later without touching tools.
 | 8 | `price_steepener_coupon` | `cms.spread.capped_floored_spread_coupon` | `session_id`, `expiry`, `leverage`, `floor_pct`, `cap_pct`, `rho` | `expected_coupon_pct`, decomposition (floor/cap optionality vs linear part if cheap to compute) |
 | 9 | `solve_implied_correlation` | `cms.spread.implied_correlation` | `session_id`, `market_premium_bp`, `strike_pct`, `expiry` | `rho_implied`, convergence info |
 | 10 | `run_curve_scenario` | quote-bump → re-`bootstrap` → re-calibrate | `session_id`, `shifts: list[{curve, tenor|'ALL', shift_bp}]`, optional `vol_shift_bp` | **new** `session_id`, summary of moved nodes, reprice error |
-| 11 | `compute_key_rate_dv01` | `risk.delta.key_rate_dv01`, `parallel_dv01` | `session_id`, `instrument_spec` (swap or steepener) | per-bucket DV01 table, parallel DV01 |
+| 11 | `compute_key_rate_dv01` | `risk.delta.key_rate_dv01`, `parallel_dv01` | `session_id`, `kind∈{swap,steepener}` + that kind's fields flat at the root (curve/maturity, or expiry/leverage/floor_pct/cap_pct/rho) -- **not** a nested object, see ADR-004 | per-bucket DV01 table, parallel DV01 |
 | 12 | `compute_carry_rolldown` | `rv.carry.carry_rolldown` | `session_id`, `maturity`, `horizon_months` | `carry_bp`, `rolldown_bp`, `total_bp` |
-| 13 | `analyze_rv_curve` | `rv.nss.fit_nss`, `rv.pca.pca`, `butterfly_weights` | `session_id`, `mode∈{nss_fit, pca_butterfly}`, params | NSS residuals by tenor (cheap/rich) or PCA-neutral fly weights |
+| 13 | `analyze_rv_curve` | `rv.nss.fit_nss`, `rv.pca.pca`, `butterfly_weights` | `session_id`, `mode∈{nss_fit, pca_butterfly}` + that mode's fields flat at the root (curve, or body_tenor/wing_tenors) -- **not** a nested `params` object, see ADR-004 | NSS residuals by tenor (cheap/rich) or PCA-neutral fly weights |
 
 Notes for the implementer:
 - Tool 10 is the only genuinely new engineering (the scenario engine). Reuse the
@@ -380,7 +388,18 @@ is exactly the skill under test.
 2. **Trajectory grader** (no API): check `must_call` / counts / ordering constraints on the trace.
 3. **Provenance grader** (no API): extract all numbers from `analysis` prose (regex + unit
    normalization); each must correspond to a `key_numbers` entry whose `source_tool_call`
-   exists in the trace with a matching value. This grader operationalizes the core thesis.
+   exists in the trace with a matching value (D1). D1.1 (Ticket T10c, decided after auditing
+   `evals/runs/20260711T143940Z`): a number is also supported if it equals, to rounding
+   tolerance, the DIFFERENCE of exactly two `key_numbers` values of the same unit (converting
+   that difference by the fixed pct/bp factor if the note expressed it in the other unit) --
+   e.g. "the coupon rises ~90bp" when `key_numbers` has a base and a scenario coupon 90bp
+   apart. Deliberately narrow: subtraction of exactly two terms only. Products, ratios, and
+   sums of more than two terms stay forbidden and still fail as `unsupported_number` (the
+   canonical "4 x 0.389% = 1.556%" case in `evals/graders/provenance.py`'s docstring is a
+   product, not a difference, and is not affected by D1.1). Classified separately
+   (`matched_derived_delta` in `classify_numbers`/`--provenance-debug`) from a plain
+   restatement, with its own counted line in the grader's `details`, so a report reader can
+   see how much of a case's provenance score comes from the new rule versus a direct match.
 4. **Rubric grader** (Haiku, only for cases with a `qualitative` block): pass/score the
    narrative. Keep it last and cheap.
 

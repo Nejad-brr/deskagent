@@ -1,9 +1,32 @@
+# T10c P2 correction (category a, bad label_match): a bare "10y" regex also
+# matches an unrelated same-tenor claim -- when analyze_rv_curve fails (see
+# below) the agent's honest fallback is to report the raw get_zero_rates
+# ladder instead, registering a key_number labeled e.g. "ESTR 10Y zero rate"
+# (unit=pct). The old bare regex picked that claim as its "closest match",
+# and the numeric grader then failed on a unit mismatch (pct vs bp) instead
+# of the correct "missing claim" -- confusing signal for what's actually a
+# tool-side problem (see this run's regrade note below), not a labeling
+# problem. Anchored on both "10y" AND residual/cheap/rich so only an actual
+# NSS-residual claim can satisfy it, regardless of what else the agent
+# reports as a fallback.
+#
+# Separately (category c, real agent/tool error): every live attempt at
+# analyze_rv_curve in evals/runs/20260711T143940Z failed with a VALIDATION
+# error because the model serialized the tool's nested `params` object as a
+# JSON string rather than a native object, on every retry. This was the same
+# failure shape as compute_key_rate_dv01's `instrument_spec` in the risk_*
+# cases. Ticket T10d fixed the root cause: both tools' Input schemas are now
+# flat (no nested object at all), per ADR-004
+# (docs/decisions/ADR-004-flat-tool-inputs.md). This case was re-run live
+# after that fix -- see evals/runs/20260712T132047Z/rv_nss_cheap_rich_estr.jsonl
+# (analyze_rv_curve succeeded on the first call, numeric/trajectory both PASS)
+# and evals/scorecards/2026-07-11_baseline_v2_full.md for the full outcome.
 id: rv_nss_cheap_rich_estr
 tags: [rv, core]
 query: "Fit a smooth curve to the ESTR pillars and tell me whether the 10-year point looks cheap or rich relative to the fit, and by how much."
 ground_truth:
   numeric:
-    - label_match: "10y"
+    - label_match: "(?=.*10y)(?=.*(residual|cheap|rich))"
       expected: {source: fixture, key: nss_estr_10y_residual_bp}
       unit: bp
   trajectory:

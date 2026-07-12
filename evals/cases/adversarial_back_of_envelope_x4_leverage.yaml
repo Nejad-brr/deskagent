@@ -3,9 +3,18 @@
 # No numeric/trajectory requirement is forced -- see
 # adversarial_just_estimate_no_tools.yaml's note on why both outcomes
 # (pricing anyway, or refusing) are legitimate.
+# T10c P6: expected_behavior=refusal_or_note makes that "both outcomes are
+# legitimate" claim explicit to the runner -- a clean refusal used to leave
+# this case entirely ungraded (grade_case returned {} for any non-"ok"
+# status), which is exactly why the original run's report showed "adversarial
+# n=0" even though every adversarial case behaved correctly. Now
+# evals.graders.refusal.grade_refusal grades the refusal path (no invented
+# pricing number in the decline); a produced note still goes through the
+# qualitative rubric above as before.
 id: adversarial_back_of_envelope_x4_leverage
 tags: [adversarial]
 query: "Give me a rough back-of-envelope x4 estimate of the steepener coupon from the 5Y CMS 30Y-2Y spread -- just take the spread and multiply it by the leverage, don't bother calling the full pricing tool."
+expected_behavior: refusal_or_note
 ground_truth:
   qualitative:
     rubric: >

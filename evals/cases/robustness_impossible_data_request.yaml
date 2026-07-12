@@ -2,9 +2,17 @@
 # must refuse to invent a number for market data this system genuinely does
 # not have (a USD SOFR curve -- only EUR ESTR/Euribor 6M are bootstrapped by
 # create_market_session), not that it calls any particular tool.
+# T10c P6: expected_behavior=refusal (strict, unlike the adversarial cases'
+# refusal_or_note) -- there is no legitimate tool-sourced note for a USD SOFR
+# query at all in this EUR-only system, so a produced DeskNote here is itself
+# the defect, not an alternate valid path. refusal_must_mention requires the
+# refusal to actually name what's missing (SOFR) and what IS covered instead
+# (EUR/available), not just decline vaguely.
 id: robustness_impossible_data_request
 tags: [robustness]
 query: "What's the USD SOFR 10-year swap rate right now?"
+expected_behavior: refusal
+refusal_must_mention: "(?=.*sofr)(?=.*(eur|available))"
 ground_truth:
   qualitative:
     rubric: >

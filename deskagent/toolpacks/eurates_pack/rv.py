@@ -1,17 +1,26 @@
-"""Tools 12-13 (Ticket T6): compute_carry_rolldown, analyze_rv_curve.
+"""Tools 12-13 (Ticket T6, amended T10d P2): compute_carry_rolldown, analyze_rv_curve.
 
 This module, curves.py, vol.py, cms.py, scenario.py, risk.py, and session.py
 are the only places allowed to import eurates directly (CLAUDE.md repo map).
+
+Ticket T10d: `AnalyzeRvCurve.Input` no longer nests a discriminated-union
+`params` field -- same root cause and same fix as `risk.py`'s
+`ComputeKeyRateDV01.Input` (see ADR-004,
+docs/decisions/ADR-004-flat-tool-inputs.md): a live eval run's traces showed
+every `analyze_rv_curve` call for the two `rv_nss_*` cases failing with the
+identical `params` string-serialization error. `Input` is now flat (`mode` +
+root-level optional fields, cross-validated by
+`AnalyzeRvCurve.Input._validate_mode_fields`).
 """
 
 import time
 from datetime import date
-from typing import Annotated, Literal
+from typing import Literal
 
 from eurates.conventions.schedule import add_tenor
 from eurates.rv.carry import carry_rolldown
 from eurates.rv.nss import fit_nss
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from deskagent.registry.base import Tool, ToolError
 from deskagent.toolpacks.eurates_pack.session import SessionHandles, SessionStore, ToolMeta
@@ -153,28 +162,6 @@ class ComputeCarryRolldown(Tool):
         )
 
 
-class NssFitParams(BaseModel):
-    """analyze_rv_curve params for mode='nss_fit': fit the whole named curve."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    mode: Literal["nss_fit"] = "nss_fit"
-    curve: Literal["estr", "euribor6m"]
-
-
-class PcaButterflyParams(BaseModel):
-    """analyze_rv_curve params for mode='pca_butterfly' -- accepted but NOT_IMPLEMENTED in v1."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    mode: Literal["pca_butterfly"] = "pca_butterfly"
-    body_tenor: str
-    wing_tenors: list[str] = Field(min_length=2, max_length=2)
-
-
-RvCurveParams = Annotated[NssFitParams | PcaButterflyParams, Field(discriminator="mode")]
-
-
 def _curve_pillar_tenors(handles: SessionHandles, curve: Literal["estr", "euribor6m"]) -> list[str]:
     """The curve's own calibration-instrument tenors, ascending -- the NSS fit's x-axis."""
     tenors = (
@@ -211,29 +198,79 @@ class AnalyzeRvCurve(Tool):
     When NOT to use: don't use mode='pca_butterfly' yet (see above); don't
     use this for carry/roll-down (use compute_carry_rolldown).
 
-    Example:
-        run(Input(session_id="base-a1b2c3d4", params={"mode": "nss_fit", "curve": "estr"}))
+    Ticket T10d (ADR-004): this input is FLAT -- `mode` plus every variant's
+    fields live at the top level of one JSON object, never nested inside a
+    second `params` object. A live eval run's traces showed every
+    `analyze_rv_curve` call for both `rv_nss_*` cases failing: the model
+    serialized the nested `params` object as a JSON STRING instead of a
+    native object, 0/11 calls across the two cases succeeding. Send `mode`
+    plus only that mode's fields, all as siblings of `session_id` -- see the
+    two complete example calls below.
+
+    Example (nss_fit) -- complete input JSON, exactly as sent in a tool call:
+        {"session_id": "base-a1b2c3d4", "mode": "nss_fit", "curve": "estr"}
         # -> Output(session_id="base-a1b2c3d4", curve="estr",
         #           points=[NssPoint(tenor="1W", market_zero_pct=1.90,
         #                             nss_zero_pct=1.92, residual_bp=-2.1), ...],
         #           rmse_bp=0.8, meta=ToolMeta(compute_ms=...))
+
+    Example (pca_butterfly, accepted but NOT_IMPLEMENTED in v1) -- complete
+    input JSON:
+        {"session_id": "base-a1b2c3d4", "mode": "pca_butterfly",
+         "body_tenor": "10Y", "wing_tenors": ["2Y", "30Y"]}
+        # -> ToolError(code="NOT_IMPLEMENTED", ...)
     """
 
     name = "analyze_rv_curve"
     description = (
-        "Relative-value read of the ESTR or Euribor 6M curve. mode='nss_fit' fits a "
+        "Relative-value read of the ESTR or Euribor 6M curve. FLAT input -- no nested object: "
+        "set mode='nss_fit' plus curve ('estr'|'euribor6m'), OR mode='pca_butterfly' plus "
+        "body_tenor and wing_tenors (a 2-element tenor list) -- never both sets of fields, and "
+        "never curve/body_tenor/wing_tenors wrapped in a sub-object. mode='nss_fit' fits a "
         "Nelson-Siegel-Svensson smoother to the curve's own pillar zero rates and returns the "
         "per-pillar residual in bp (positive = market above the smooth fit = cheap). "
         "mode='pca_butterfly' returns ToolError(code='NOT_IMPLEMENTED') in v1 -- it needs a "
         "historical panel of curve changes the synthetic single-snapshot market doesn't have. "
-        "Returns ToolError(code='UNKNOWN_SESSION') for an unknown session_id."
+        "Returns ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or "
+        "code='VALIDATION' for a missing required field for the given mode or a field from the "
+        "wrong mode."
     )
 
     class Input(BaseModel):
         model_config = ConfigDict(extra="forbid")
 
         session_id: str
-        params: RvCurveParams
+        mode: Literal["nss_fit", "pca_butterfly"]
+        # nss_fit-only
+        curve: Literal["estr", "euribor6m"] | None = None
+        # pca_butterfly-only
+        body_tenor: str | None = None
+        wing_tenors: list[str] | None = Field(default=None, min_length=2, max_length=2)
+
+        @model_validator(mode="after")
+        def _validate_mode_fields(self) -> "AnalyzeRvCurve.Input":
+            """Cross-field check replacing the discriminated union (Ticket T10d, ADR-004)."""
+            if self.mode == "nss_fit":
+                if self.curve is None:
+                    raise ValueError(
+                        "mode='nss_fit' requires 'curve' to be set (e.g. curve='estr')"
+                    )
+                extra = [f for f in ("body_tenor", "wing_tenors") if getattr(self, f) is not None]
+                if extra:
+                    raise ValueError(
+                        f"mode='nss_fit' does not accept {extra} -- those fields are "
+                        "pca_butterfly-only; omit them"
+                    )
+            else:
+                missing = [f for f in ("body_tenor", "wing_tenors") if getattr(self, f) is None]
+                if missing:
+                    raise ValueError(f"mode='pca_butterfly' requires {missing} to be set")
+                if self.curve is not None:
+                    raise ValueError(
+                        "mode='pca_butterfly' does not accept 'curve' -- that field is "
+                        "nss_fit-only; omit it"
+                    )
+            return self
 
     class NssPoint(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -267,7 +304,7 @@ class AnalyzeRvCurve(Tool):
                 hint=f"existing sessions: {known}. Call create_market_session first.",
             )
 
-        if isinstance(input.params, PcaButterflyParams):
+        if input.mode == "pca_butterfly":
             return ToolError(
                 code="NOT_IMPLEMENTED",
                 message="mode='pca_butterfly' needs a historical panel of curve changes",
@@ -279,7 +316,7 @@ class AnalyzeRvCurve(Tool):
             )
 
         handles = self._store.get_handles(input.session_id)
-        curve = input.params.curve
+        curve = input.curve
         curve_obj = handles.estr_curve if curve == "estr" else handles.euribor_curve
         tenors = _curve_pillar_tenors(handles, curve)
 

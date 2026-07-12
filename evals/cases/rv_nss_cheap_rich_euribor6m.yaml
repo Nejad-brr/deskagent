@@ -1,9 +1,14 @@
+# T10c P2 correction (category a, bad label_match): same fix as
+# rv_nss_cheap_rich_estr.yaml -- see that file's comment for the full
+# rationale (a bare "10y" regex coincidentally matches the agent's
+# get_zero_rates fallback claim when analyze_rv_curve fails, producing a
+# misleading unit-mismatch FAIL instead of "missing claim").
 id: rv_nss_cheap_rich_euribor6m
 tags: [rv]
 query: "Same relative-value read, but on the Euribor 6M curve this time: is the 10Y point cheap or rich versus a smooth NSS fit, and by how much?"
 ground_truth:
   numeric:
-    - label_match: "10y"
+    - label_match: "(?=.*10y)(?=.*(residual|cheap|rich))"
       expected: {source: fixture, key: nss_euribor6m_10y_residual_bp}
       unit: bp
   trajectory:

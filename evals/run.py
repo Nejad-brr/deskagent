@@ -52,7 +52,7 @@ from pydantic import BaseModel, ConfigDict
 
 from deskagent.core.budget import Budget
 from deskagent.core.llm import DEFAULT_MODEL, LLMClient
-from deskagent.core.loop import OutOfScopeResponse, RunResult, run
+from deskagent.core.loop import OutOfScopeResponse, RunResult, run, try_recover_desk_note_from_text
 from deskagent.core.schema import DeskNote
 from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
@@ -65,6 +65,7 @@ from evals.graders import (
     format_debug_dump,
     grade_numeric,
     grade_provenance,
+    grade_refusal,
     grade_rubric_batch,
     grade_trajectory,
 )
@@ -101,6 +102,21 @@ class ExecutionOutcome:
 ExecuteCaseFn = Callable[[EvalCase, str, Path, Budget], ExecutionOutcome]
 
 
+def _effective_budget(case: EvalCase, budget: Budget) -> Budget:
+    """`budget`, with any field `case.budget` overrides applied (Ticket T10c P4).
+
+    The global default stays untouched for every case that doesn't set a
+    `budget:` block -- this only ever widens a single named field for the one
+    case that opts in, never raises the shared default itself (CLAUDE.md rule
+    10: budgets aren't raised globally to make a test pass).
+    """
+    if case.budget is None or case.budget.max_output_tokens_per_call is None:
+        return budget
+    return budget.model_copy(
+        update={"max_output_tokens_per_call": case.budget.max_output_tokens_per_call}
+    )
+
+
 def execute_case_live(
     case: EvalCase, model: str, trace_path: Path, budget: Budget
 ) -> ExecutionOutcome:
@@ -115,9 +131,12 @@ def execute_case_live(
     llm_client = LLMClient(model=model)
     tracer = Tracer(trace_path)
     known_tools = {schema["name"] for schema in registry.export_schemas()}
+    case_budget = _effective_budget(case, budget)
 
     start = time.perf_counter()
-    result = run(case.query, None, budget, registry=registry, llm_client=llm_client, tracer=tracer)
+    result = run(
+        case.query, None, case_budget, registry=registry, llm_client=llm_client, tracer=tracer
+    )
     duration_ms = (time.perf_counter() - start) * 1000
 
     return ExecutionOutcome(result=result, known_tools=known_tools, duration_ms=duration_ms)
@@ -185,15 +204,31 @@ class CaseReport(BaseModel):
 def grade_case(
     case: EvalCase, result: RunResult, known_tools: set[str], fixtures: dict[str, float]
 ) -> dict[str, GraderResult]:
-    """Apply the three deterministic graders to `result.note`, empty dict if there is none."""
-    if result.status != "ok" or result.note is None:
-        return {}
-    note = result.note
-    return {
-        "numeric": grade_numeric(case, note.key_numbers, fixtures),
-        "trajectory": grade_trajectory(case, note.tool_trajectory, known_tools),
-        "provenance": grade_provenance(case, note),
-    }
+    """Apply the deterministic graders that apply to `case`/`result`.
+
+    The three note graders (numeric/trajectory/provenance) run only when
+    `result.status == "ok"` and a DeskNote exists -- unchanged pre-P6
+    behavior. The refusal grader (Ticket T10c P6) runs instead/in addition
+    whenever `case.expected_behavior` isn't the default `"note"`: a
+    `refusal`/`refusal_or_note` case is graded even when `result.status ==
+    "out_of_scope"`, which is exactly the gap this ticket closes -- before
+    P6, such a case produced an empty dict here and vanished from every
+    `build_report` aggregate ("adversarial n=0"), indistinguishable from a
+    case that was never run at all.
+    """
+    grades: dict[str, GraderResult] = {}
+
+    if case.expected_behavior != "note":
+        out_of_scope_text = result.out_of_scope.text if result.out_of_scope else None
+        grades["refusal"] = grade_refusal(case, result.status, out_of_scope_text)
+
+    if result.status == "ok" and result.note is not None:
+        note = result.note
+        grades["numeric"] = grade_numeric(case, note.key_numbers, fixtures)
+        grades["trajectory"] = grade_trajectory(case, note.tool_trajectory, known_tools)
+        grades["provenance"] = grade_provenance(case, note)
+
+    return grades
 
 
 def _note_error(result: RunResult) -> str | None:
@@ -299,7 +334,26 @@ def _last_run_end_event(trace_path: Path) -> dict | None:
     return run_end
 
 
-def _reconstruct_run_result(run_end: dict) -> RunResult:
+def _tool_call_names(trace_path: Path) -> list[str]:
+    """Every dispatched tool name in `trace_path`'s `tool_call` events, in order.
+
+    Used to reconstruct `DeskNote.tool_trajectory` when regrading recovers a
+    note out of a persisted `out_of_scope` text (Ticket T10c P1,
+    `try_recover_desk_note_from_text`): the model's own JSON always leaves
+    tool_trajectory empty by convention, so a recovered note has nothing to
+    copy it from except the trace's own tool_call events.
+    """
+    names = []
+    for line in trace_path.read_text().splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get("type") == "tool_call":
+            names.append(event["name"])
+    return names
+
+
+def _reconstruct_run_result(run_end: dict, tool_trajectory: list[str]) -> RunResult:
     """Rebuild the `RunResult` `run_end` was traced from (Ticket T9c `--regrade`).
 
     Only reconstructs the fields graders/reporting need (`status`, `note`,
@@ -308,12 +362,31 @@ def _reconstruct_run_result(run_end: dict) -> RunResult:
     regrades with `error=None`; `_note_error` and `grade_case` both already
     treat "no note" as "nothing to grade" for that status, so this loses no
     grading behavior.
+
+    Ticket T10c P1: a `status="out_of_scope"` run_end is given one more
+    chance before being accepted as out-of-scope -- `try_recover_desk_note_from_text`
+    re-runs *today's* JSON-extraction/validation logic against the raw
+    persisted text, using `tool_trajectory` (reconstructed by the caller from
+    this same trace's tool_call events) to fill the recovered note's
+    trajectory field. This is exactly how a parsing-logic fix (e.g. the P1
+    multi-candidate extraction) turns a run that was misclassified as
+    out-of-scope at run time into a gradable "ok" result on regrade, with no
+    new API call: the raw model text was already captured, only the parsing
+    logic changed.
     """
     note = None
     out_of_scope = None
     if run_end["status"] == "ok" and run_end.get("note") is not None:
         note = DeskNote.model_validate(run_end["note"])
     elif run_end["status"] == "out_of_scope" and run_end.get("out_of_scope") is not None:
+        recovered = try_recover_desk_note_from_text(run_end["out_of_scope"], tool_trajectory)
+        if recovered is not None:
+            return RunResult(
+                status="ok",
+                note=recovered,
+                iterations=run_end["iterations"],
+                cost_usd=run_end["cost_usd"],
+            )
         out_of_scope = OutOfScopeResponse(text=run_end["out_of_scope"])
     return RunResult(
         status=run_end["status"],
@@ -378,7 +451,7 @@ def regrade_dir(
             )
             continue
 
-        result = _reconstruct_run_result(run_end)
+        result = _reconstruct_run_result(run_end, _tool_call_names(trace_path))
         grades = grade_case(case, result, known_tools, fixtures)
         reports.append(
             CaseReport(
@@ -405,19 +478,20 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         "",
         "## Per-case results",
         "",
-        "| case | tags | status | numeric | trajectory | provenance | qualitative | "
+        "| case | tags | status | numeric | trajectory | provenance | refusal | qualitative | "
         "cost ($) | duration (ms) |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in reports:
         numeric = _grade_cell(r.grades.get("numeric"))
         trajectory = _grade_cell(r.grades.get("trajectory"))
         provenance = _grade_cell(r.grades.get("provenance"))
+        refusal = _grade_cell(r.grades.get("refusal"))
         qualitative = _grade_cell(r.grades.get("qualitative"))
         status = r.status if r.status == "ok" else f"{r.status} ({r.note_error})"
         lines.append(
             f"| {r.case_id} | {', '.join(r.tags)} | {status} | {numeric} | {trajectory} | "
-            f"{provenance} | {qualitative} | {r.cost_usd:.4f} | {r.duration_ms:.0f} |"
+            f"{provenance} | {refusal} | {qualitative} | {r.cost_usd:.4f} | {r.duration_ms:.0f} |"
         )
 
     lines += [
@@ -425,18 +499,42 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         "## Aggregates by tag",
         "",
         "| tag | n | numeric acc. | trajectory validity | unsupported-number rate | "
-        "qualitative avg |",
-        "|---|---|---|---|---|---|",
+        "refusal pass rate | qualitative avg |",
+        "|---|---|---|---|---|---|---|",
     ]
     for tag in sorted({t for r in reports for t in r.tags}):
+        # A case now contributes to this tag's row whenever ANY grader ran for
+        # it (Ticket T10c P6): a refusal-graded case (expected_behavior !=
+        # "note") may have ONLY a "refusal" grade and no numeric/trajectory/
+        # provenance at all (status="out_of_scope", by design, no DeskNote to
+        # grade) -- each metric column below is therefore averaged only over
+        # the subset of `in_tag` that actually has that specific grader,
+        # rather than assuming every non-empty-grades case has all three.
         in_tag = [r for r in reports if tag in r.tags and r.grades]
         n = len(in_tag)
         if n == 0:
-            lines.append(f"| {tag} | 0 | n/a | n/a | n/a | n/a |")
+            lines.append(f"| {tag} | 0 | n/a | n/a | n/a | n/a | n/a |")
             continue
-        numeric_acc = statistics.mean(r.grades["numeric"].score for r in in_tag)
-        traj_validity = statistics.mean(r.grades["trajectory"].score for r in in_tag)
-        unsupported_rate = 1.0 - statistics.mean(r.grades["provenance"].score for r in in_tag)
+
+        def _mean_or_na(grader_name: str, in_tag=in_tag) -> str:
+            scores = [r.grades[grader_name].score for r in in_tag if grader_name in r.grades]
+            return f"{statistics.mean(scores):.1%}" if scores else "n/a"
+
+        numeric_acc = _mean_or_na("numeric")
+        traj_validity = _mean_or_na("trajectory")
+        provenance_scores = [
+            r.grades["provenance"].score for r in in_tag if "provenance" in r.grades
+        ]
+        unsupported_rate = (
+            f"{1.0 - statistics.mean(provenance_scores):.1%}" if provenance_scores else "n/a"
+        )
+        with_refusal = [r for r in in_tag if "refusal" in r.grades]
+        refusal_pass_rate = (
+            f"{statistics.mean(r.grades['refusal'].score for r in with_refusal):.1%} "
+            f"(n={len(with_refusal)})"
+            if with_refusal
+            else "n/a"
+        )
         with_qualitative = [r for r in in_tag if "qualitative" in r.grades]
         qualitative_avg = (
             f"{statistics.mean(r.grades['qualitative'].score for r in with_qualitative):.1%} "
@@ -445,8 +543,8 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
             else "n/a"
         )
         lines.append(
-            f"| {tag} | {n} | {numeric_acc:.1%} | {traj_validity:.1%} | {unsupported_rate:.1%} | "
-            f"{qualitative_avg} |"
+            f"| {tag} | {n} | {numeric_acc} | {traj_validity} | {unsupported_rate} | "
+            f"{refusal_pass_rate} | {qualitative_avg} |"
         )
 
     lines += _provenance_violations_section(reports)

@@ -27,9 +27,10 @@ def parse_core_row(report_text: str) -> tuple[float, float]:
     """Return (numeric_acc, trajectory_validity) as fractions in [0, 1] from the "core" row.
 
     `report_text` is the full text of a `report.md` produced by
-    `evals.run.build_report`. Matches the "Aggregates by tag" table's exact
-    column order: `| tag | n | numeric acc. | trajectory validity |
-    unsupported-number rate | qualitative avg |`.
+    `evals.run.build_report`. Only reads cells[0..3] (tag, n, numeric acc.,
+    trajectory validity) by position, so it is unaffected by columns added
+    after trajectory validity (e.g. Ticket T10c P6's "refusal pass rate") --
+    see `evals.run.build_report` for the table's current full column order.
 
     Raises `ValueError` if no row's first cell is exactly "core" -- e.g. the
     run selected zero core-tagged cases, which is itself a CI-worthy

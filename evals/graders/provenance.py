@@ -1,4 +1,4 @@
-"""Provenance grader (BLUEPRINT.md §6.3 #3, Ticket T9 decision D1).
+"""Provenance grader (BLUEPRINT.md §6.3 #3, Ticket T9 decision D1, extended D1.1 by T10c P5).
 
 D1 (strict provenance rule, adopted after a manual trace audit): every
 number appearing in `DeskNote.thesis` or `DeskNote.analysis` must either
@@ -10,6 +10,22 @@ arithmetic derivation, even one shown with its formula (e.g.
 "4 x 0.389% = 1.556%") and even when the arithmetic is correct: the point
 of this grader is that the number did not come from a tool call, not
 whether it happens to be right.
+
+D1.1 (controlled extension, Ticket T10c P5, decided after auditing
+evals/runs/20260711T143940Z): a number is ALSO supported if it equals, to
+rounding tolerance, the DIFFERENCE of exactly two `note.key_numbers` values
+of the same unit (after pct/bp conversion of the difference, if the note
+expressed it in the other of that pair). This is deliberately narrow --
+subtraction of exactly two terms, nothing else. Products, ratios, and sums
+of more than two terms remain forbidden and still classify as
+`unsupported`: "the base coupon of 2.446% by ~90bp" (a subtraction of two
+coupon key_numbers) is now `matched_derived_delta`, but "4 x 0.389% = 1.556%"
+(a product) is still a D1 violation, and so is a three-term combination like
+"44.8 + 32.1 = 76.9" even though each individual number might separately be
+a restatement of something else. See `classify_numbers` / `_matches_derived_delta`
+for the implementation and `grade_provenance` for how this classification is
+surfaced (as its own counted category, not folded into the plain
+"supported" bucket silently).
 
 Known limitations of the regex extraction (documented, not oversights --
 this is a regex over free-form model prose, not a parser):
@@ -54,9 +70,19 @@ this is a regex over free-form model prose, not a parser):
   the widened bare-number matching below, which was added precisely
   because a markdown table often drops the unit and this grader still
   needs to recognize the restatement.
-- A comma-grouped amount with no "EUR" prefix (e.g. a notional written as
-  "10,000,000" rather than "EUR 10,000,000") is tagged unit="ratio", not
-  "eur"; it will only match a support source that also omits the prefix.
+- A thousands-separated bare number (comma-grouped, "17,315", or
+  Python-literal underscore-grouped, "10_000_000" -- both seen in a raw tool
+  error/args echo) is excluded from extraction entirely (Ticket T10c P5),
+  not merely tagged unit="ratio": these are unreliable to match against
+  key_numbers (the model is free to drop/add the separator or the "EUR"
+  prefix) and this run's audit found only false positives from trying. An
+  "EUR 100m"/"EUR 10mm" magnitude-suffixed amount is excluded the same way,
+  for a different reason -- the numeric group alone ("100"/"10") is not the
+  real magnitude (see `_EUR_MAGNITUDE_SUFFIX_RE`).
+- A bare calendar-year range with no "year(s)" anchor word ("the 2026-2028
+  period", en-dash or hyphen, both sides a 19xx/20xx-looking 4-digit number)
+  is excluded the same way the "year(s)"-anchored range above is (Ticket
+  T10c P5) -- one derived range, not two independent quantities.
 
 Matching (`classify_numbers` / `_matches_any`), beyond plain same-unit,
 within-tolerance comparison -- both added in Ticket T9c after auditing
@@ -90,6 +116,7 @@ import re
 from dataclasses import dataclass
 
 from deskagent.core.schema import DeskNote
+from deskagent.prompts.desk_defaults import DESK_STANDARD_DEFAULTS
 from evals.graders.base import GraderResult
 from evals.schema import EvalCase
 
@@ -107,7 +134,7 @@ _NUMBER_RE = re.compile(
   | (?P<pct>-?\d+(?:\.\d+)?)\s?%
   | (?P<bp>-?\d+(?:\.\d+)?)\s?bp\b
   | (?P<mult>-?\d+(?:\.\d+)?)\s?x\b
-  | (?P<bare>-?\d+(?:,\d{3})*(?:\.\d+)?)
+  | (?P<bare>-?\d+(?:[,_]\d{3})*(?:\.\d+)?)
     """,
     re.VERBOSE | re.IGNORECASE,
 )
@@ -142,6 +169,23 @@ _YEAR_RANGE_RE = re.compile(
     """,
     re.VERBOSE | re.IGNORECASE,
 )
+#: A bare calendar-year range with no "year(s)" anchor word at all ("the
+#: 2026-2028 period", "the 2031–2033 window", en-dash or hyphen) -- Ticket
+#: T10c P5's residual exclusion: the existing _YEAR_RANGE_RE above only fires
+#: next to a literal "year(s)" token, so it missed this shape entirely in the
+#: audited run (both endpoints logged as separate unsupported_number bare
+#: "ratio" violations). Restricted to a 19xx/20xx-looking pair on both sides
+#: so a genuine numeric range (e.g. "100-200 bp") is not swallowed by
+#: accident.
+_YEAR_EN_DASH_RANGE_RE = re.compile(r"\b(?:19|20)\d{2}\s?[-–]\s?(?:19|20)\d{2}\b")
+#: "EUR 100m" / "EUR 10mm" -- bond-desk shorthand for "million" (Ticket T10c
+#: P5). `_NUMBER_RE`'s `eur` group only captures the numeric part ("100",
+#: "10"), silently dropping the magnitude suffix -- the resulting claim is a
+#: guaranteed-wrong value (100 or 10, not 100,000,000 or 10,000,000)
+#: extracted from what was never meant to be a bare EUR amount. Excluded the
+#: same way a tenor-glued bare number is, rather than taught to multiply by
+#: 1e6, since D1.1's scope is the derived-delta rule, not magnitude parsing.
+_EUR_MAGNITUDE_SUFFIX_RE = re.compile(r"mm?\b", re.IGNORECASE)
 
 _UNIT_BY_GROUP = {"eur": "eur", "pct": "pct", "bp": "bp", "mult": "ratio", "bare": "ratio"}
 
@@ -194,11 +238,13 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     date_spans += [m.span() for m in _PROSE_DATE_RE.finditer(text)]
     ratio_spans = [m.span() for m in _RATIO_COMPOSITE_RE.finditer(text)]
     ratio_spans += [m.span() for m in _YEAR_RANGE_RE.finditer(text)]
+    ratio_spans += [m.span() for m in _YEAR_EN_DASH_RANGE_RE.finditer(text)]
 
     results: list[ExtractedNumber] = []
     for match in _NUMBER_RE.finditer(text):
         kind = match.lastgroup
         start, end = match.span()
+        raw = match.group()
 
         if kind == "bare":
             if _is_glued_to_letter(text, start, end):
@@ -209,8 +255,22 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
                 continue
             if _is_list_marker(text, start, end):
                 continue
+            if "," in raw or "_" in raw:
+                # Thousands-separated (comma or Python-literal underscore) --
+                # excluded, not just tagged, per Ticket T10c P5: a grouped
+                # notional/context figure like "17,315" or "10_000_000" is
+                # unreliable to match reliably against key_numbers (the model
+                # is free to drop or add the separator), and this run's audit
+                # found only false positives from trying.
+                continue
 
-        value = float(match.group(kind).replace(",", ""))
+        if kind == "eur" and _EUR_MAGNITUDE_SUFFIX_RE.match(text, end):
+            # "EUR 100m" / "EUR 10mm" -- see _EUR_MAGNITUDE_SUFFIX_RE's
+            # comment: the numeric group alone ("100", "10") is not the real
+            # magnitude, so it is excluded rather than extracted wrong.
+            continue
+
+        value = float(match.group(kind).replace(",", "").replace("_", ""))
         context = text[max(0, start - 30) : min(len(text), end + 30)]
         results.append(
             ExtractedNumber(
@@ -234,9 +294,16 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
 #:   separately so a human reading --provenance-debug can tell "sourced from a tool" apart
 #:   from "sourced from a documented assumption").
 #: "matched_query": restates a number given in the case's own query instead.
+#: "matched_derived_delta": restates the difference of exactly two note.key_numbers
+#:   values of the same unit, converted to this number's unit if needed (D1.1, Ticket
+#:   T10c P5) -- e.g. "the coupon rises ~90bp" when key_numbers has a base and a
+#:   scenario coupon 90bp apart. Still supported for grade_provenance's score/pass
+#:   computation, but tagged separately (its own counted category, see grade_provenance)
+#:   since it is a narrow, deliberate carve-out, not a plain restatement.
 #: "unsupported": none of the above -- a D1 violation.
 Classification = (
-    str  # Literal["matched_key_number", "matched_assumption", "matched_query", "unsupported"]
+    str  # Literal["matched_key_number", "matched_assumption", "matched_query",
+    #              "matched_derived_delta", "unsupported"]
 )
 
 #: Sentinel `NumberedClaim.source_tool_call` value for an assumed default with no real
@@ -310,6 +377,86 @@ def _matches_any(
     return False
 
 
+def _delta_candidates(
+    pair_unit: str, value_i: float, value_j: float, target_unit: str
+) -> list[float]:
+    """Signed difference of two `pair_unit`-valued numbers, expressed in `target_unit`.
+
+    Returns both `value_i - value_j` and its negation (D1.1 doesn't require a
+    particular sign convention -- "the coupon rises ~90bp" and a literal
+    "-90bp" both restate the same magnitude) when `pair_unit == target_unit`
+    -- a plain same-unit subtraction, no conversion needed. When they differ,
+    only a pct/bp conversion of the DIFFERENCE (not of `value_i`/`value_j`
+    individually) is attempted, matching D1.1's "difference of two key_numbers
+    of the same unit, after pct/bp conversion" wording exactly. Returns an
+    empty list if no conversion applies (e.g. `pair_unit="ratio"`,
+    `target_unit="bp"` -- there's no fixed factor between those).
+    """
+    delta = value_i - value_j
+    if pair_unit == target_unit:
+        return [delta, -delta]
+    equivalent = _pct_bp_equivalent(delta, pair_unit)
+    if equivalent is not None:
+        equiv_value, equiv_unit = equivalent
+        if equiv_unit == target_unit:
+            return [equiv_value, -equiv_value]
+    return []
+
+
+def _matches_derived_delta(number: ExtractedNumber, key_numbers: list[tuple[float, str]]) -> bool:
+    """True if `number` restates the difference of exactly two `key_numbers` entries (D1.1).
+
+    Only ever combines TWO distinct entries by subtraction -- never a sum of
+    more than two terms, a product, or a ratio (BLUEPRINT.md §6.3 D1.1 keeps
+    all three forbidden). `key_numbers` is the note's full key_numbers list
+    (tool-sourced and assumption-sourced together -- D1.1 doesn't
+    distinguish the two the way the plain-restatement passes above do,
+    since either kind of registered value is a legitimate term for a
+    delta). O(n^2) in the number of key_numbers, which is small (single
+    digits to low tens) for every case in this suite.
+    """
+    tolerance = _ROUNDING_TOLERANCE_ABS[number.unit]
+    for i in range(len(key_numbers)):
+        value_i, unit_i = key_numbers[i]
+        for j in range(i + 1, len(key_numbers)):
+            value_j, unit_j = key_numbers[j]
+            if unit_i != unit_j:
+                continue
+            for candidate in _delta_candidates(unit_i, value_i, value_j, number.unit):
+                if abs(candidate - number.value) <= tolerance:
+                    return True
+    return False
+
+
+def is_supported_by_query(number: ExtractedNumber, case: EvalCase) -> bool:
+    """True if `number` restates a number from `case.query` (pct/bp equivalence included).
+
+    Public (unlike this module's other matching helpers) because
+    `evals.graders.refusal.grade_refusal` (Ticket T10c P6) needs exactly this
+    one check: a refusal/out-of-scope response has no DeskNote, hence no
+    `key_numbers` or assumption universe to check against -- only "did this
+    response just echo a number the user already gave" is meaningful for it.
+    """
+    query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
+    return _matches_any(number, query_universe)
+
+
+def is_supported_by_desk_default(number: ExtractedNumber) -> bool:
+    """True if `number` restates one of `prompts.desk_defaults.DESK_STANDARD_DEFAULTS`.
+
+    Public for the same reason as `is_supported_by_query` (Ticket T10d P6,
+    following T10c P6): a refusal citing "standard defaults -- 4x leverage,
+    0% floor, 6% cap, rho=0.75" while explaining what it WOULD price is
+    naming the system prompt's own documented convention (`system_v2.md`'s
+    Assumption policy), not inventing a pricing figure -- but it's a narrow
+    carve-out (five specific values), so it stays a separate check from
+    `is_supported_by_query` rather than silently widening what "supported"
+    means everywhere.
+    """
+    universe = [(d.value, d.unit) for d in DESK_STANDARD_DEFAULTS]
+    return _matches_any(number, universe)
+
+
 def classify_numbers(
     case: EvalCase, note: DeskNote
 ) -> list[tuple[ExtractedNumber, Classification]]:
@@ -326,7 +473,11 @@ def classify_numbers(
     "matched_key_number" rather than "matched_assumption". The unit-agnostic
     bare-number pass (`_matches_any`'s `allow_bare_any_unit`, Ticket T9c item
     2a) is only enabled for `key_numbers` -- a bare query number's unit is
-    never ambiguous the way a stripped-down table cell's is.
+    never ambiguous the way a stripped-down table cell's is. D1.1's
+    derived-delta pass (Ticket T10c P5) runs last, after every plain
+    restatement pass has failed -- it is the loosest of the checks, so a
+    number that's already a direct restatement of something should be
+    reported as that, not as a coincidental delta match.
     """
     tool_sourced_universe = [
         (c.value, c.unit)
@@ -339,6 +490,7 @@ def classify_numbers(
         if c.source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL
     ]
     query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
+    all_key_numbers_universe = [(c.value, c.unit) for c in note.key_numbers]
 
     classified = []
     for number in extract_numbers(f"{note.thesis}\n\n{note.analysis}"):
@@ -348,6 +500,8 @@ def classify_numbers(
             classification = "matched_assumption"
         elif _matches_any(number, query_universe):
             classification = "matched_query"
+        elif _matches_derived_delta(number, all_key_numbers_universe):
+            classification = "matched_derived_delta"
         else:
             classification = "unsupported"
         classified.append((number, classification))
@@ -355,13 +509,14 @@ def classify_numbers(
 
 
 def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
-    """Grade D1's provenance rule against `note.thesis` + `note.analysis`.
+    """Grade D1/D1.1's provenance rule against `note.thesis` + `note.analysis`.
 
     A number is "supported" if it matches (within rounding) a
-    `note.key_numbers` value of the same unit, or a number appearing in
-    `case.query` of the same unit. Everything else is an unsupported_number
-    violation. `score` is the fraction of extracted numbers that are
-    supported (1.0 if none were found at all).
+    `note.key_numbers` value of the same unit, a number appearing in
+    `case.query` of the same unit, or (D1.1, Ticket T10c P5) the difference
+    of exactly two `note.key_numbers` values of the same unit. Everything
+    else is an unsupported_number violation. `score` is the fraction of
+    extracted numbers that are supported (1.0 if none were found at all).
     """
     classified = classify_numbers(case, note)
     if not classified:
@@ -373,6 +528,9 @@ def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
         )
 
     violations = [n for n, classification in classified if classification == "unsupported"]
+    derived_delta_matches = [
+        n for n, classification in classified if classification == "matched_derived_delta"
+    ]
     score = (len(classified) - len(violations)) / len(classified)
 
     if violations:
@@ -382,6 +540,15 @@ def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
         ]
     else:
         details = [f"all {len(classified)} extracted number(s) supported"]
+    # D1.1's own counted category (Ticket T10c P5) -- kept separate from the
+    # summary line above rather than folded into "supported" silently, so a
+    # report reader (and this ticket's before/after regrade table) can see
+    # exactly how much of a case's provenance score comes from the new,
+    # narrower derived-delta rule rather than a plain restatement.
+    details.append(
+        f"matched_derived_delta: {len(derived_delta_matches)} number(s) supported via D1.1's "
+        "derived-delta rule (difference of two key_numbers)"
+    )
 
     return GraderResult(name="provenance", passed=not violations, score=score, details=details)
 
@@ -456,3 +623,13 @@ def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
 #: inside a max(...,0) floor-function formula. These read as false positives in a
 #: debug dump but are genuinely out of this ticket's item 1/2 scope (CLAUDE.md rule
 #: 1) -- worth a follow-up ticket if they recur often enough to matter.
+#:
+#: Ticket T10c P5 follow-up (regrade of evals/runs/20260711T143940Z): three more
+#: extraction-side false-positive families confirmed and fixed --
+#: thousands-separated bare numbers (comma- or underscore-grouped, "17,315" /
+#: "10_000_000"), "EUR 100m"/"EUR 10mm" magnitude-suffixed amounts, and a bare
+#: calendar-year en-dash range with no "year(s)" anchor ("the 2026-2028 period").
+#: Same ticket also added the D1.1 derived-delta classification (see this
+#: module's opening docstring and `_matches_derived_delta`) -- a real widening
+#: of what counts as supported, not an extraction fix, so it's called out
+#: separately from the three exclusions above.

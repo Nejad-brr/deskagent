@@ -16,7 +16,15 @@ ground_truth:
       expected: {source: fixture, key: swap_10y_irs_parallel_dv01_eur}
       unit: eur
       tolerance_abs: 50.0
-    - label_match: "sum|total"
+    # T11 P1: "sum|total" was ambiguous -- it also matches a legitimate but
+    # differently-scoped claim like "Sum of all OTHER key-rate DV01s (...)"
+    # (the negligible non-dominant pillars, correctly ~0), which is not what
+    # this check means by "the sum across every pillar" (see
+    # evals/scorecards/2026-07-11_baseline_v2_full.md's Known behaviors #2:
+    # numeric FAIL 50%, a label collision rather than a wrong answer). The
+    # tightened regex requires "sum"/"total" together with "pillar" AND
+    # excludes any label that also contains "other".
+    - label_match: "(?!.*\\bother\\b).*\\b(sum|total)\\b.*\\bpillar"
       expected: {source: fixture, key: swap_10y_irs_sum_krd_eur}
       unit: eur
       tolerance_abs: 150.0

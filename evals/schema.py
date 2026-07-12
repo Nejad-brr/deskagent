@@ -43,29 +43,81 @@ class NumericExpected(BaseModel):
     key: str
 
 
+class ExpectedDeltaOf(BaseModel):
+    """Claim-side delta mode for a `NumericCheck` (Ticket T11 P1, follow-up authorized by
+    T10c/T10d): the graded value is the DIFFERENCE of two `NumberedClaim`s found in the
+    note, rather than a single claim matched by `label_match`.
+
+    `minuend_key` / `subtrahend_key` are each a regex (matched case-insensitively against
+    `NumberedClaim.label`, same convention as `NumericCheck.label_match`) identifying
+    exactly one claim; the graded value is `minuend_claim.value - subtrahend_claim.value`.
+    This mirrors `evals/graders/provenance.py`'s D1.1 derived-delta rule (which recognizes
+    a *prose* number as the difference of two key_numbers) but applies the same idea on the
+    numeric grader's side, for a check that names the exact pair rather than searching all
+    pairs -- see `pricing_steepener_coupon_decomposition_witness.yaml`'s floor-value check,
+    which needs "Floor-only structure" minus "Pure linear piece", a value the model never
+    states as a single claim of its own (evals/scorecards/2026-07-11_baseline_v2_full.md's
+    "Known behaviors" #1).
+
+    Mutually exclusive with `NumericCheck.label_match`; the check's `expected` field is
+    unchanged either way -- it is still a single fixture value the resulting (possibly
+    delta-derived) number is compared against.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    minuend_key: str
+    subtrahend_key: str
+
+    @model_validator(mode="after")
+    def _keys_must_compile(self) -> "ExpectedDeltaOf":
+        for field_name, pattern in [
+            ("minuend_key", self.minuend_key),
+            ("subtrahend_key", self.subtrahend_key),
+        ]:
+            try:
+                re.compile(pattern, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"{field_name} {pattern!r} is not a valid regex: {exc}") from exc
+        return self
+
+
 class NumericCheck(BaseModel):
     """One `ground_truth.numeric` entry: a claim the note must make, within tolerance.
 
     `label_match` is a regex (matched case-insensitively against
     `NumberedClaim.label` by evals/graders/numeric.py) -- not a literal
-    string, so cases can tolerate label rephrasing across model runs.
+    string, so cases can tolerate label rephrasing across model runs. Exactly one of
+    `label_match` or `expected_delta_of` (Ticket T11 P1) must be set: the former picks the
+    closest single matching claim, the latter computes the difference of two claims (see
+    `ExpectedDeltaOf`'s docstring).
     """
 
     model_config = ConfigDict(extra="forbid")
 
-    label_match: str
+    label_match: str | None = None
+    expected_delta_of: ExpectedDeltaOf | None = None
     expected: NumericExpected
     unit: Literal["pct", "bp", "ratio", "eur"]
     tolerance_abs: float | None = None
 
     @model_validator(mode="after")
-    def _label_match_must_compile(self) -> "NumericCheck":
-        try:
-            re.compile(self.label_match, re.IGNORECASE)
-        except re.error as exc:
+    def _exactly_one_claim_mode(self) -> "NumericCheck":
+        if (self.label_match is None) == (self.expected_delta_of is None):
             raise ValueError(
-                f"label_match {self.label_match!r} is not a valid regex: {exc}"
-            ) from exc
+                "exactly one of label_match or expected_delta_of must be set on a NumericCheck"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _label_match_must_compile(self) -> "NumericCheck":
+        if self.label_match is not None:
+            try:
+                re.compile(self.label_match, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(
+                    f"label_match {self.label_match!r} is not a valid regex: {exc}"
+                ) from exc
         return self
 
     @model_validator(mode="after")

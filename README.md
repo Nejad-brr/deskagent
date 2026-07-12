@@ -1,0 +1,190 @@
+# deskagent
+
+An LLM agent that answers EUR rates-desk questions by orchestrating the [`eurates`](https://github.com/Nejad-brr/eurates)
+pricing library through typed tool use — with a versioned evaluation harness that
+measures, rather than asserts, how well it does that.
+
+## The thesis
+
+Four design principles run through every part of this repo (`BLUEPRINT.md` §1.2):
+
+1. **LLM as orchestrator, not calculator.** All arithmetic lives in tested NumPy/SciPy
+   code (`eurates`). The agent's job is planning, tool selection, parameterization, and
+   synthesis — never mental arithmetic.
+2. **Provenance or it didn't happen.** Every numeric claim in the agent's final note must
+   map to a tool result in the run trace. This is enforced mechanically by the eval
+   harness's provenance grader, not just requested in a prompt.
+3. **Evals are the product.** An agent without a benchmark is a demo. The eval suite is
+   versioned, regradable offline, and gates every change to prompts, tools, or models.
+4. **Cost is a first-class constraint.** Prompt caching, per-query budgets, model routing,
+   and a worker-pool "batch mode" for eval runs are designed in from day one, not bolted
+   on after a surprise bill.
+
+## A concrete example
+
+```
+deskagent ask "Price the 5Y CMS 30Y-2Y steepener, rho 0.75"
+```
+
+Tool trajectory (from a real run, `evals/runs/20260711T143940Z/pricing_steepener_reference_demo.jsonl`):
+
+```
+create_market_session → compute_cms_forward (30Y) → compute_cms_forward (2Y)
+  → price_steepener_coupon → get_smile (30Y) → get_smile (2Y)
+```
+
+Excerpt of the resulting note:
+
+> **Thesis:** The 5Y CMS 30Y-2Y steepener (4x leverage, 0% floor, 6% cap, ρ=0.75) prices
+> at an expected coupon of 2.45% p.a. under Gaussian copula replication. The CMS30
+> convexity adjustment (51.4bp via static replication) is the dominant uplift driver
+> relative to the raw swap forward spread; the CMS2 convexity is near-negligible at
+> 2.2bp. The floor is binding and meaningfully raises the coupon above the uncapped
+> linear expectation.
+>
+> | | Swap Fwd | CA (replication) | CA (Hagan) | CMS Rate |
+> |---|---|---|---|---|
+> | CMS 30Y | 2.546% | +51.4bp | +41.3bp | 3.060% |
+> | CMS 2Y | 2.649% | +2.2bp | +1.6bp | 2.671% |
+>
+> With ρ=0.75, 4x leverage, 0% floor, 6% cap, the Gaussian copula pricer returns an
+> expected coupon of **2.446%**.
+
+Every number above (2.546%, 51.4bp, 3.060%, 2.446%, ...) is a `NumberedClaim` in the
+note's `key_numbers`, each tagged with the tool call it came from — that's what the
+provenance grader checks mechanically rather than trusting the prose.
+
+## Scorecard headline
+
+From the current baseline (`system_v2`, post-ADR-004 flat tool inputs), 36 cases, Sonnet:
+
+| tag | n | numeric acc. | trajectory validity | unsupported-number rate |
+|---|---|---|---|---|
+| adversarial | 3 | 100.0% | 100.0% | 15.0% |
+| core | 11 | 100.0% | 97.5% | 18.3% |
+| lookup | 5 | 100.0% | 100.0% | 16.5% |
+| pricing | 5 | 80.0% | 100.0% | 20.2% |
+| risk | 5 | 90.0% | 100.0% | 23.0% |
+| robustness | 5 | 100.0% | 93.8% | 3.1% |
+| rv | 5 | 100.0% | 100.0% | 38.0% |
+| scenario | 8 | 100.0% | 100.0% | 9.5% |
+
+Full breakdown, methodology, and per-case detail:
+[`evals/scorecards/2026-07-11_baseline_v2_full.md`](evals/scorecards/2026-07-11_baseline_v2_full.md).
+(Ticket T11 tightened two of that scorecard's numeric-grader false negatives after this
+snapshot was taken — see that file's "Known behaviors" #1/#2 and `evals/schema.py`'s
+`ExpectedDeltaOf` for what changed; the table above is left as the dated baseline it is.)
+
+**Honest limitation:** the unsupported-number rate — figures the note states in prose or
+markdown tables without a matching `key_numbers` entry — sits at 15-38% across most tags,
+well above the ≤2% target in `BLUEPRINT.md` §1.5. The dominant cause is understood (tool
+output restated in a table without being individually registered as a claim) and the fix
+is a prompt change, not a grader change — deferred to a `system_v3` under `CLAUDE.md`
+rule 2, not improvised here.
+
+## Architecture
+
+```
+ user query ─► CLI / Streamlit
+                  │
+                  ▼
+          ┌─────────────────┐   messages + tool schemas (cached)
+          │   Agent Loop    │ ─────────────────────────────► Anthropic API
+          │  (core/loop.py) │ ◄───────────────────────────── (Sonnet default)
+          └───────┬─────────┘   text / tool_use blocks
+                  │ dispatch(tool_name, args)
+                  ▼
+          ┌─────────────────┐        ┌──────────────────────┐
+          │  Tool Registry  │ ─────► │  eurates toolpack     │
+          │ (pydantic I/O)  │        │  MarketSession store  │──► eurates lib
+          └───────┬─────────┘        └──────────────────────┘
+                  │ every event
+                  ▼
+          ┌─────────────────┐
+          │     Tracer      │──► runs/*.jsonl ──► Streamlit viewer / eval graders
+          └─────────────────┘
+```
+
+`core/` and `registry/` are domain-agnostic (no `eurates` imports, enforced by a test);
+`toolpacks/eurates_pack/` is the only place the pricing library is touched. That split is
+the whole argument for "orchestrator, not calculator": swap the toolpack and the same
+loop, budgets, and eval machinery work on a different domain (`BLUEPRINT.md` §8's
+`voltlib` roadmap item).
+
+Full design: [`BLUEPRINT.md`](BLUEPRINT.md). Design decisions with eval evidence:
+[`docs/decisions/`](docs/decisions/) (currently: [ADR-004](docs/decisions/ADR-004-flat-tool-inputs.md),
+the tool-input schema fix that took 8 blocked eval cases to 8/8 live successes — more ADRs
+land with Ticket T12).
+
+## Quickstart
+
+```bash
+# Install (editable, with dev/eval/viewer extras)
+pip install -e ".[dev]"
+
+# Export your API key (only needed for live agent runs / live evals)
+export ANTHROPIC_API_KEY=sk-...
+
+# Ask the agent a question, with a trace written to disk
+deskagent ask "Price the 5Y CMS 30Y-2Y steepener, rho 0.75" --trace runs/demo.jsonl
+
+# Or run the 3-minute demo script (5 queries, each with its own trace)
+bash demo/demo_queries.sh
+
+# Offline unit tests (no API calls, CLAUDE.md rule 3)
+pytest -q
+
+# Evals: validate every case + fixture cross-reference first, free, no API calls
+python -m evals.run --dry-run
+
+# Then run the small CI-gated core subset live (costs money)
+python -m evals.run --tags core --mode batch
+
+# Explore any trace (from `deskagent ask` or an eval run) visually
+streamlit run deskagent/tracing/viewer.py
+```
+
+See [`evals/README.md`](evals/README.md) for the full eval-runner reference (tags, batch
+mode, `--regrade`, `--provenance-debug`).
+
+## Limits and non-goals
+
+Deliberate v1 scope cuts (`BLUEPRINT.md` §1.4):
+
+- **No RAG / document ingestion.** Different skill, different project.
+- **No live market data.** Synthetic market only (`eurates.data.synthetic`), which is a
+  *requirement* for reproducible evals, not a shortcut.
+- **No multi-agent orchestration.** A desk query is deep (sequential, conditioned steps),
+  not wide (parallel, independent subtasks) — see `docs/decisions/ADR-001-single-agent.md`
+  once Ticket T12 lands, or `BLUEPRINT.md` §3.2 for the reasoning now.
+- **No autonomous trading semantics.** The agent produces analysis, never "recommendations
+  to execute."
+- **No fine-tuning.** The bet is on architecture + prompting + evals, not weight updates.
+
+Known behaviors worth knowing before you trust an output (full detail in the scorecard's
+"Known behaviors" section):
+
+- Residual unsupported-number rate above target (see Scorecard headline above).
+- The numeric grader occasionally needs a case-specific fix for label ambiguity or a
+  derived-value check (`evals/schema.py`'s `ExpectedDeltaOf`, added in Ticket T11) — the
+  grader is code, and like any code it has bugs that get found and fixed, tracked the
+  same way as agent bugs.
+- Model behavior, not grader behavior: a case can expose that the model computed
+  everything correctly but never stated a combined figure the query asked for (e.g.
+  `risk_parallel_vs_sum_key_rate` — see the scorecard) — a prompting gap, not a
+  provenance violation.
+
+## How this was built
+
+Spec-driven development: `BLUEPRINT.md` is the authoritative design doc, `CLAUDE.md` is
+the binding rulebook for any coding agent (human-directed, via Claude Code) working in
+this repo — scope discipline per ticket, immutable versioned prompts, no API calls in
+unit tests, pydantic at every boundary, structured errors, cost budgets that don't move
+to make a test pass. Each ticket in `BLUEPRINT.md` §9 (T0 through T12, this README being
+T11's own deliverable) is implemented the same way: one ticket, one branch, one PR,
+acceptance criteria checked before merge — the tickets themselves are the changelog of
+how this codebase came to exist.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).

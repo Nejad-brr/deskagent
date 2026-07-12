@@ -6,7 +6,14 @@ build-backend = "setuptools.build_meta"
 name = "deskagent"
 version = "0.1.0"
 description = "LLM agent orchestrating the eurates rates-desk pricing library through typed tools."
+readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
 dependencies = [
     "anthropic",
     "pydantic>=2",
@@ -20,6 +27,7 @@ dev = [
     "pytest",
     "ruff",
     "pyyaml",
+    "streamlit",
 ]
 
 [project.scripts]

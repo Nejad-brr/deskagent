@@ -39,7 +39,12 @@ ground_truth:
     # product's coupon (floor=0%, cap=6%) must still come from a direct
     # price_steepener_coupon(floor=0, cap=6) call -- that's what must_call
     # below enforces regardless of which must_call_any_of branch fires.
-    - label_match: "full.*collar|actual product|blended coupon|total coupon"
+    # T11 P1: widened past "full.*collar|actual product|blended coupon|total
+    # coupon" -- a live v2 run's real phrasing was "Full structure: expected
+    # coupon (floor=0%, cap=6%, lev=4, rho=0.75)", which none of those
+    # alternatives matched (numeric FAIL 0%, see
+    # evals/scorecards/2026-07-11_baseline_v2_full.md's Known behaviors #1).
+    - label_match: "full.*collar|actual product|blended coupon|total coupon|full.*structure"
       expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
       unit: pct
     # Isolated value the 0% floor adds, method-invariant by construction (see
@@ -53,7 +58,18 @@ ground_truth:
     # "inert" floor choice (e.g. -10%, as seen in a real v2 run) lands
     # ~20bp away from the analytic limit; 0.30 accommodates that without
     # accepting a floor bound that was never seriously trying to be inert.
-    - label_match: "floor.*(value|contribution|premium|worth)|value.*floor|net floor"
+    #
+    # T11 P1: switched from label_match to expected_delta_of. The model never
+    # states "the floor's value" as a single key_number -- it prices four
+    # bracketing structures (full/linear/floor-only/cap-only) and leaves the
+    # subtraction implicit. The old single-label_match regex therefore never
+    # matched anything (a structural miss, not a phrasing miss -- see Known
+    # behaviors #1's second bullet). expected_delta_of grades the difference
+    # of the "floor-only structure" and "pure linear piece" claims instead,
+    # which the model does state, against the same analytic fixture.
+    - expected_delta_of:
+        minuend_key: "floor-only structure"
+        subtrahend_key: "pure linear piece"
       expected: {source: fixture, key: steepener_decomp_floor_value_pct}
       unit: pct
       tolerance_abs: 0.30

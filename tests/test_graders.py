@@ -9,6 +9,9 @@ test_provenance_catches_planted_unsupported_number below.
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.numeric import grade_numeric
 from evals.graders.provenance import (
@@ -22,6 +25,7 @@ from evals.graders.refusal import grade_refusal
 from evals.graders.trajectory import grade_trajectory
 from evals.schema import (
     EvalCase,
+    ExpectedDeltaOf,
     GroundTruth,
     NumericCheck,
     NumericExpected,
@@ -32,6 +36,7 @@ from evals.schema import (
 FIXTURES = {
     "estr_zero_5y_pct": 2.112205046472749,
     "steepener_coupon_pct": 2.445563273520069,
+    "steepener_decomp_floor_value_pct": 1.6348414959283604,
 }
 
 
@@ -170,6 +175,167 @@ def test_numeric_grader_trivially_passes_with_no_checks():
     result = grade_numeric(_case([]), [], FIXTURES)
     assert result.passed
     assert result.score == 1.0
+
+
+# --------------------------------------------------------------------- #
+# numeric grader: expected_delta_of (Ticket T11 P1)
+# --------------------------------------------------------------------- #
+def test_numeric_grader_delta_of_passes_within_tolerance():
+    check = NumericCheck(
+        expected_delta_of=ExpectedDeltaOf(
+            minuend_key="floor-only structure", subtrahend_key="pure linear piece"
+        ),
+        expected=NumericExpected(source="fixture", key="steepener_decomp_floor_value_pct"),
+        unit="pct",
+        tolerance_abs=0.30,
+    )
+    claims = [
+        NumberedClaim(
+            label="Floor-only structure: expected coupon",
+            value=3.3145,
+            unit="pct",
+            source_tool_call="call_1",
+        ),
+        NumberedClaim(
+            label="Pure linear piece: expected coupon",
+            value=1.6796,
+            unit="pct",
+            source_tool_call="call_2",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
+    assert result.passed
+    assert result.score == 1.0
+    assert "minus" in result.details[0]
+
+
+def test_numeric_grader_delta_of_fails_when_minuend_missing():
+    check = NumericCheck(
+        expected_delta_of=ExpectedDeltaOf(
+            minuend_key="floor-only structure", subtrahend_key="pure linear piece"
+        ),
+        expected=NumericExpected(source="fixture", key="steepener_decomp_floor_value_pct"),
+        unit="pct",
+        tolerance_abs=0.30,
+    )
+    claims = [
+        NumberedClaim(
+            label="Pure linear piece: expected coupon",
+            value=1.6796,
+            unit="pct",
+            source_tool_call="call_2",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
+    assert not result.passed
+    assert "minuend" in result.details[0]
+    assert "missing claim" in result.details[0]
+
+
+def test_numeric_grader_delta_of_fails_when_subtrahend_ambiguous():
+    check = NumericCheck(
+        expected_delta_of=ExpectedDeltaOf(minuend_key="floor-only", subtrahend_key="linear"),
+        expected=NumericExpected(source="fixture", key="steepener_decomp_floor_value_pct"),
+        unit="pct",
+        tolerance_abs=0.30,
+    )
+    claims = [
+        NumberedClaim(
+            label="Floor-only structure", value=3.3145, unit="pct", source_tool_call="call_1"
+        ),
+        NumberedClaim(
+            label="Pure linear piece", value=1.6796, unit="pct", source_tool_call="call_2"
+        ),
+        NumberedClaim(
+            label="Cap-only, linear-ish structure",
+            value=0.8107,
+            unit="pct",
+            source_tool_call="call_3",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
+    assert not result.passed
+    assert "subtrahend" in result.details[0]
+    assert "ambiguous" in result.details[0]
+
+
+def test_numeric_grader_delta_of_fails_on_unit_mismatch():
+    check = NumericCheck(
+        expected_delta_of=ExpectedDeltaOf(
+            minuend_key="floor-only structure", subtrahend_key="pure linear piece"
+        ),
+        expected=NumericExpected(source="fixture", key="steepener_decomp_floor_value_pct"),
+        unit="pct",
+        tolerance_abs=0.30,
+    )
+    claims = [
+        NumberedClaim(
+            label="Floor-only structure: expected coupon",
+            value=331.45,
+            unit="bp",
+            source_tool_call="call_1",
+        ),
+        NumberedClaim(
+            label="Pure linear piece: expected coupon",
+            value=1.6796,
+            unit="pct",
+            source_tool_call="call_2",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
+    assert not result.passed
+    assert "unit" in result.details[0]
+
+
+def test_numeric_check_rejects_both_label_match_and_expected_delta_of():
+    with pytest.raises(ValidationError):
+        NumericCheck(
+            label_match="floor",
+            expected_delta_of=ExpectedDeltaOf(minuend_key="a", subtrahend_key="b"),
+            expected=NumericExpected(source="fixture", key="steepener_decomp_floor_value_pct"),
+            unit="pct",
+        )
+
+
+def test_numeric_check_rejects_neither_label_match_nor_expected_delta_of():
+    with pytest.raises(ValidationError):
+        NumericCheck(
+            expected=NumericExpected(source="fixture", key="steepener_decomp_floor_value_pct"),
+            unit="pct",
+        )
+
+
+def test_risk_parallel_vs_sum_label_match_excludes_other_pillars_claim():
+    """Regression test for the T11 P1 fix: 'sum|total' used to false-match a claim
+    about the sum of OTHER (non-dominant) pillars, which is a different quantity."""
+    check = NumericCheck(
+        label_match=r"(?!.*\bother\b).*\b(sum|total)\b.*\bpillar",
+        expected=NumericExpected(source="fixture", key="steepener_coupon_pct"),
+        unit="eur",
+        tolerance_abs=150.0,
+    )
+    claims = [
+        NumberedClaim(
+            label="Sum of all other key-rate DV01s (ESTR pillars + all non-10Y "
+            "Euribor 6M pillars, combined)",
+            value=0.0,
+            unit="eur",
+            source_tool_call="call_1",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
+    assert not result.passed
+    assert "missing claim" in result.details[0]
 
 
 # --------------------------------------------------------------------- #

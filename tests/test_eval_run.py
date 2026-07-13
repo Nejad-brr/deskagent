@@ -16,6 +16,10 @@ from deskagent.core.budget import Budget
 from deskagent.core.loop import OutOfScopeResponse, RunResult
 from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.base import GraderResult
+from evals.graders.numeric import grade_numeric
+from evals.graders.provenance import grade_provenance
+from evals.graders.refusal import grade_refusal
+from evals.graders.trajectory import grade_trajectory
 from evals.run import (
     CaseReport,
     ExecutionOutcome,
@@ -26,7 +30,15 @@ from evals.run import (
     regrade_dir,
     run_cases,
 )
-from evals.schema import CaseBudgetOverride, EvalCase, GroundTruth, QualitativeCheck
+from evals.schema import (
+    CaseBudgetOverride,
+    EvalCase,
+    GroundTruth,
+    NumericCheck,
+    NumericExpected,
+    QualitativeCheck,
+    TrajectoryCheck,
+)
 
 
 def _report(case_id: str, *, provenance: GraderResult, tags: list[str] | None = None) -> CaseReport:
@@ -319,6 +331,52 @@ def test_grade_case_refusal_or_note_grades_both_refusal_and_note_checks_when_ok(
     assert "numeric" in grades
     assert "trajectory" in grades
     assert "provenance" in grades
+
+
+# --------------------------------------------------------------------- #
+# grade_case as a unified facade (Ticket T15 NIT-6): callers who don't want
+# to remember each grader's own signature can call grade_case once instead
+# -- verify it dispatches to each grader with the same arguments a direct
+# call would use, so it can never silently diverge from calling them by hand.
+# --------------------------------------------------------------------- #
+def test_grade_case_facade_matches_direct_numeric_trajectory_provenance_calls():
+    check = NumericCheck(
+        label_match="ESTR 5Y",
+        expected=NumericExpected(source="fixture", key="estr_zero_5y_pct"),
+        unit="pct",
+    )
+    case = EvalCase(
+        id="t",
+        tags=["lookup"],
+        query="What's the 5Y ESTR zero rate?",
+        ground_truth=GroundTruth(
+            numeric=[check],
+            trajectory=TrajectoryCheck(must_call=["get_zero_rates"]),
+        ),
+    )
+    note = _VALID_NOTE
+    result = RunResult(status="ok", note=note, iterations=2, cost_usd=0.01)
+    known_tools = {"create_market_session", "get_zero_rates"}
+    fixtures = {"estr_zero_5y_pct": 2.112205046472749}
+
+    grades = grade_case(case, result, known_tools, fixtures, trace_path=None)
+
+    assert grades["numeric"] == grade_numeric(case, note.key_numbers, fixtures)
+    assert grades["trajectory"] == grade_trajectory(case, note.tool_trajectory, known_tools)
+    assert grades["provenance"] == grade_provenance(case, note, None)
+
+
+def test_grade_case_facade_matches_direct_refusal_call():
+    case = _refusal_case("refusal_or_note")
+    note = _note()
+    result = RunResult(status="ok", note=note, iterations=2, cost_usd=0.01)
+    known_tools: set[str] = set()
+    fixtures: dict[str, float] = {}
+
+    grades = grade_case(case, result, known_tools, fixtures)
+
+    out_of_scope_text = result.out_of_scope.text if result.out_of_scope else None
+    assert grades["refusal"] == grade_refusal(case, result.status, out_of_scope_text)
 
 
 def test_build_report_refusal_column_and_aggregate_no_longer_read_na_for_refusal_only_case():

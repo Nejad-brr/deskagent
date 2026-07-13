@@ -9,6 +9,9 @@ test_provenance_catches_planted_unsupported_number below.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -17,9 +20,11 @@ from evals.graders.numeric import grade_numeric
 from evals.graders.provenance import (
     classify_numbers,
     extract_numbers,
+    find_fabricated_claims,
     format_debug_dump,
     grade_provenance,
     is_supported_by_desk_default,
+    load_trace_tool_call_numbers,
 )
 from evals.graders.refusal import grade_refusal
 from evals.graders.trajectory import grade_trajectory
@@ -69,6 +74,34 @@ def _note(
         caveats=[],
         tool_trajectory=trajectory,
     )
+
+
+def _write_trace(tmp_path: Path, tool_calls: list[dict]) -> Path:
+    """Write a minimal JSONL trace file with one `tool_call` event per `tool_calls` entry.
+
+    Each entry is `{"name": ..., "result_summary": {...}}` -- exactly the two fields
+    `find_fabricated_claims`/`load_trace_tool_call_numbers` (Ticket T13) read; the
+    other fields a real `deskagent.tracing.tracer.Tracer.tool_call` event carries
+    (`args`, `compute_ms`, `error`) are irrelevant to D1.2 and omitted here.
+    """
+    path = tmp_path / "trace.jsonl"
+    lines = []
+    for call in tool_calls:
+        lines.append(
+            json.dumps(
+                {
+                    "type": "tool_call",
+                    "ts": "2026-07-12T00:00:00+00:00",
+                    "name": call["name"],
+                    "args": call.get("args", {}),
+                    "result_summary": call["result_summary"],
+                    "compute_ms": 1.0,
+                    "error": None,
+                }
+            )
+        )
+    path.write_text("\n".join(lines) + "\n")
+    return path
 
 
 # --------------------------------------------------------------------- #
@@ -138,7 +171,12 @@ def test_numeric_grader_fails_on_unit_mismatch():
     assert "unit" in result.details[0]
 
 
-def test_numeric_grader_picks_closest_of_multiple_matches():
+def test_numeric_grader_fails_ambiguous_when_multiple_matches_disagree():
+    """Ticket T15 MINOR-5: multiple claims matching the same label_match that disagree
+    with each other are no longer silently resolved by picking the closest one -- that
+    let a wrong headline number hide behind an unrelated matching claim. This is now a
+    hard "ambiguous/inconsistent claims" failure, not a pass.
+    """
     check = NumericCheck(
         label_match="estr",
         expected=NumericExpected(source="fixture", key="estr_zero_5y_pct"),
@@ -151,8 +189,62 @@ def test_numeric_grader_picks_closest_of_multiple_matches():
 
     result = grade_numeric(_case([check]), claims, FIXTURES)
 
+    assert not result.passed
+    assert "ambiguous/inconsistent claims" in result.details[0]
+
+
+def test_numeric_grader_flags_audit_attack_d_false_headline_with_correct_twin_claim():
+    """Audit attack D: a note whose headline claim is wrong (9.99%) but which *also*
+    contains a separately correct "twin" claim (2.4456%) under the same label_match
+    used to pass this check, because the grader picked the closest of the two matches.
+    A note that states a materially wrong number for what it claims to be answering is
+    incoherent regardless of what else it also says -- this must now fail.
+    """
+    check = NumericCheck(
+        label_match="coupon",
+        expected=NumericExpected(source="fixture", key="steepener_coupon_pct"),
+        unit="pct",
+    )
+    claims = [
+        NumberedClaim(label="Steepener coupon", value=9.99, unit="pct", source_tool_call="call_1"),
+        NumberedClaim(
+            label="Steepener coupon (decomposition check)",
+            value=2.4456,
+            unit="pct",
+            source_tool_call="call_2",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
+    assert not result.passed
+    assert "ambiguous/inconsistent claims" in result.details[0]
+
+
+def test_numeric_grader_passes_when_multiple_matches_all_agree():
+    """Non-regression: a label_match matching more than one claim isn't automatically
+    ambiguous -- if every matching claim agrees with the fixture within tolerance (e.g.
+    the same value restated under two labels), this still passes, same as before T15.
+    """
+    check = NumericCheck(
+        label_match="estr.*5y",
+        expected=NumericExpected(source="fixture", key="estr_zero_5y_pct"),
+        unit="pct",
+    )
+    claims = [
+        NumberedClaim(label="ESTR 5Y zero rate", value=2.11, unit="pct", source_tool_call="call_1"),
+        NumberedClaim(
+            label="ESTR 5Y zero rate (recomputed)",
+            value=2.112,
+            unit="pct",
+            source_tool_call="call_2",
+        ),
+    ]
+
+    result = grade_numeric(_case([check]), claims, FIXTURES)
+
     assert result.passed
-    assert "chosen closest of 2 matches" in result.details[0]
+    assert "all agreeing" in result.details[0]
 
 
 def test_numeric_grader_fails_on_unknown_fixture_key():
@@ -1273,3 +1365,295 @@ def test_refusal_grader_still_fails_on_an_invented_pricing_figure_despite_desk_d
 
     assert grade.passed is False
     assert any("2.5%" in d for d in grade.details)
+
+
+# --------------------------------------------------------------------- #
+# provenance grader: D1.2 trace-provenance check (Ticket T13)
+#
+# This section reproduces the two attacks the external audit demonstrated
+# against the pre-T13 grader (see docs/decisions/ADR-005-trace-provenance-check.md):
+# a wholly fabricated key_numbers claim (attack A) and a fabricated delta pair
+# that D1.1's derived-delta rule would otherwise let through (attack C) -- both
+# used to pass grade_provenance at 100%. Also covers the non-regression case
+# (a real note whose key_numbers do restate its own trace) and the assumption
+# exemption, per this ticket's explicit test list.
+# --------------------------------------------------------------------- #
+def _cms_forward_trace(tmp_path: Path) -> Path:
+    """A trace with one real `compute_cms_forward` tool_call result, modeled on a real
+    payload from evals/runs/20260711T143940Z: swap_forward_pct=2.545955460674636,
+    ca_replication_bp=51.37649093848913, ca_hagan_bp=41.2658151709089,
+    cms_rate_pct=3.0597203700595275, nested under "meta": {"compute_ms": 31.06} --
+    exercises the recursive flatten too."""
+    return _write_trace(
+        tmp_path,
+        [
+            {
+                "name": "compute_cms_forward",
+                "result_summary": {
+                    "session_id": "base-1",
+                    "expiry": "5Y",
+                    "tenor": "30Y",
+                    "payment_delay_years": 1.0,
+                    "swap_forward_pct": 2.545955460674636,
+                    "ca_replication_bp": 51.37649093848913,
+                    "ca_hagan_bp": 41.2658151709089,
+                    "cms_rate_pct": 3.0597203700595275,
+                    "meta": {"compute_ms": 31.06},
+                },
+            }
+        ],
+    )
+
+
+def test_load_trace_tool_call_numbers_flattens_result_summary_recursively(tmp_path):
+    trace_path = _cms_forward_trace(tmp_path)
+
+    numbers = load_trace_tool_call_numbers(trace_path)
+
+    assert 51.37649093848913 in numbers
+    assert 3.0597203700595275 in numbers
+    assert 31.06 in numbers  # nested under "meta" -- confirms the recursive flatten
+
+
+def test_find_fabricated_claims_flags_a_wholly_invented_value():
+    """Audit attack A, at the `find_fabricated_claims` unit level: a claim value
+    that appears nowhere in the trace is fabricated, regardless of how plausible
+    its label or source_tool_call look."""
+    trace_numbers = [2.545955460674636, 51.37649093848913, 41.2658151709089]
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment",
+                value=999.99,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            )
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["compute_cms_forward"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert [c.value for c in fabricated] == [999.99]
+
+
+def test_find_fabricated_claims_exempts_assumption_sentinel():
+    """An assumption-sourced claim has no real tool call behind it by design
+    (the desk-standard-default convention, system_v2.md's C1 fix) -- D1.2 must
+    not flag it as fabricated just because its value is absent from the trace."""
+    trace_numbers = [51.37649093848913]
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="Leverage (assumed)", value=4.0, unit="ratio", source_tool_call="assumption"
+            ),
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment",
+                value=51.37649093848913,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            ),
+        ],
+        analysis="t",
+        assumptions=["4x leverage assumed"],
+        caveats=[],
+        tool_trajectory=["compute_cms_forward"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert fabricated == []
+
+
+def test_grade_provenance_attack_a_fails_case_on_a_fabricated_key_number(tmp_path):
+    """Ticket T13 acceptance, attack A end-to-end: a fabricated key_numbers value,
+    restated consistently in prose (so D1/D1.1 alone see a perfectly self-consistent
+    note and pass it at 100%, exactly the pre-T13 audit finding), must now fail via
+    D1.2 once grade_provenance is given the run's trace_path."""
+    trace_path = _cms_forward_trace(tmp_path)
+    case = _case(query="What's the CMS 30Y 5Y forward convexity adjustment?")
+    note = _note(
+        thesis="The CMS 30Y 5Y forward convexity adjustment is 999.99bp.",
+        analysis="Convexity adjustment: 999.99bp (see key numbers).",
+        key_numbers=[
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment",
+                value=999.99,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            )
+        ],
+        trajectory=["compute_cms_forward"],
+    )
+
+    # Pre-D1.2 sanity: D1 alone (no trace_path) passes this note at 100% -- the
+    # note is internally consistent, which is the whole premise of the attack.
+    pre_fix = grade_provenance(case, note)
+    assert pre_fix.passed
+    assert pre_fix.score == 1.0
+
+    result = grade_provenance(case, note, trace_path)
+
+    assert not result.passed
+    assert any("fabricated_claim" in d and "999.99" in d for d in result.details)
+
+
+def test_grade_provenance_attack_c_fails_case_when_delta_of_two_fabricated_claims(tmp_path):
+    """Audit attack C: D1.1's derived-delta rule lets a prose number pass as
+    matched_derived_delta whenever it equals the difference of two key_numbers --
+    it never asks whether those two key_numbers are themselves real. Here both are
+    fabricated (values absent from the trace); the delta doesn't save them, because
+    D1.2 checks each key_numbers claim against the trace independently of what the
+    prose does with it."""
+    trace_path = _cms_forward_trace(tmp_path)
+    case = _case(query="How much does the CMS30-CMS2 gap widen under the scenario?")
+    note = _note(
+        thesis="The CMS30-CMS2 gap widens by roughly 724.77bp under the scenario.",
+        analysis=(
+            "Base CMS30-CMS2 gap: 317.42bp. Scenario CMS30-CMS2 gap: 1042.19bp. "
+            "That's a widening of 724.77bp."
+        ),
+        key_numbers=[
+            NumberedClaim(
+                label="Base CMS30-CMS2 gap",
+                value=317.42,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            ),
+            NumberedClaim(
+                label="Scenario CMS30-CMS2 gap",
+                value=1042.19,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            ),
+        ],
+        trajectory=["compute_cms_forward"],
+    )
+
+    # Confirm the attack's premise: the 900.00bp prose delta really does pass D1.1
+    # as matched_derived_delta, and D1 alone finds nothing unsupported.
+    classifications = {c for _, c in classify_numbers(case, note)}
+    assert "matched_derived_delta" in classifications
+    assert "unsupported" not in classifications
+
+    result = grade_provenance(case, note, trace_path)
+
+    assert not result.passed
+    fabricated_details = [d for d in result.details if "fabricated_claim" in d]
+    assert len(fabricated_details) == 2
+
+
+def test_grade_provenance_non_regression_real_key_numbers_match_their_own_trace(tmp_path):
+    """Non-regression: a note whose key_numbers genuinely restate its own trace's
+    tool_call results must keep passing exactly as before D1.2 -- the new check must
+    not introduce a false positive on a legitimate tool-sourced claim."""
+    trace_path = _cms_forward_trace(tmp_path)
+    case = _case(query="What's the CMS 30Y 5Y forward convexity adjustment?")
+    note = _note(
+        thesis="The CMS 30Y 5Y forward convexity adjustment (replication) is 51.38bp.",
+        analysis="Convexity adjustment: 51.38bp (see key numbers).",
+        key_numbers=[
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment (replication)",
+                value=51.37649093848913,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            )
+        ],
+        trajectory=["compute_cms_forward"],
+    )
+
+    result = grade_provenance(case, note, trace_path)
+
+    assert result.passed
+    assert result.score == 1.0
+    assert any("trace check" in d for d in result.details)
+
+
+def test_grade_provenance_assumption_sourced_claim_not_treated_as_fabricated(tmp_path):
+    """The assumption case, at the `grade_provenance` level: a claim registered with
+    source_tool_call="assumption" is exempt from D1.2 even though its value has no
+    tool_call result behind it in the trace -- that's the documented desk-default
+    convention, not fabrication."""
+    trace_path = _cms_forward_trace(tmp_path)
+    case = _case(query="Price the 5Y steepener; no leverage given.")
+    note = _note(
+        thesis=(
+            "Assuming the desk-standard 4x leverage, the CMS30 5Y convexity adjustment "
+            "feeds into the coupon."
+        ),
+        analysis=(
+            "Leverage: 4x (assumed, no leverage given in the request). "
+            "Convexity adjustment: 51.38bp."
+        ),
+        key_numbers=[
+            NumberedClaim(
+                label="Leverage (assumed)", value=4.0, unit="ratio", source_tool_call="assumption"
+            ),
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment",
+                value=51.37649093848913,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            ),
+        ],
+        trajectory=["compute_cms_forward"],
+    )
+
+    result = grade_provenance(case, note, trace_path)
+
+    assert result.passed
+
+
+def test_format_debug_dump_reports_fabricated_claim_when_trace_path_given(tmp_path):
+    """--provenance-debug (Ticket T13 point 2) must surface D1.2 findings too."""
+    trace_path = _cms_forward_trace(tmp_path)
+    case = _case(query="What's the CMS 30Y 5Y forward convexity adjustment?")
+    note = _note(
+        thesis="The convexity adjustment is 999.99bp.",
+        analysis="Convexity adjustment: 999.99bp (see key numbers).",
+        key_numbers=[
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment",
+                value=999.99,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            )
+        ],
+        trajectory=["compute_cms_forward"],
+    )
+
+    dump = format_debug_dump(case, note, trace_path)
+
+    assert "D1.2 trace check" in dump
+    assert "FABRICATED" in dump
+    assert "999.99" in dump
+
+
+def test_format_debug_dump_without_trace_path_omits_d1_2_section(tmp_path):
+    """No `trace_path` (unchanged pre-T13 call shape) -- no D1.2 section at all."""
+    case = _case(query="What's the CMS 30Y 5Y forward convexity adjustment?")
+    note = _note(
+        thesis="The convexity adjustment is 51.38bp.",
+        analysis="Convexity adjustment: 51.38bp (see key numbers).",
+        key_numbers=[
+            NumberedClaim(
+                label="CMS30 5Y convexity adjustment",
+                value=51.37649093848913,
+                unit="bp",
+                source_tool_call="compute_cms_forward",
+            )
+        ],
+        trajectory=["compute_cms_forward"],
+    )
+
+    dump = format_debug_dump(case, note)
+
+    assert "D1.2" not in dump

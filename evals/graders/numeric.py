@@ -3,11 +3,20 @@
 For each `ground_truth.numeric` entry in an EvalCase: find every
 `NumberedClaim` in the note whose `label` matches `label_match` (a regex,
 matched case-insensitively). Zero matches is a hard failure ("missing
-claim"). More than one match picks the claim whose value is closest to the
-expected fixture value -- looser than intended usually means the case's
-`label_match` should be tightened, but grading still proceeds rather than
-failing outright, since the closest match is the model's best-supported
-attempt at answering that check.
+claim").
+
+More than one match (Ticket T15 MINOR-5, tightened from the original
+closest-match rule): if every matching claim agrees with the fixture value
+within `check.resolved_tolerance_abs()` (same unit, small enough diff), they
+aren't in conflict, so the check passes. If they *don't* all agree -- e.g. a
+false headline claim and a separately correct "twin" claim both matched the
+same `label_match` -- silently picking the closest one would let an
+incoherent note (wrong number stated, right number buried elsewhere under
+the same label) pass. That is now a hard failure: "ambiguous/inconsistent
+claims", distinct from "missing claim" and from a single wrong value. A
+`label_match` that legitimately matches more than one claim per note should
+either be tightened, or the note should restate the same (agreeing) value
+under every matching label.
 
 Ticket T11 P1 adds a second way to arrive at the graded value:
 `expected_delta_of` (see `evals.schema.ExpectedDeltaOf`) computes it as the
@@ -52,9 +61,10 @@ def grade_numeric(
 def _find_one(pattern_str: str, claims: list[NumberedClaim]) -> tuple[NumberedClaim | None, str]:
     """Find the single claim matching `pattern_str`; `None` + a note if 0 or >1 matched.
 
-    Unlike the plain `label_match` path (which picks the closest of several matches
-    against a known expected value), a delta-mode sub-key has no expected value of its
-    own to disambiguate with, so more than one match is reported rather than guessed at.
+    Unlike the plain `label_match` path (which tolerates several matches when they all
+    agree with the fixture value -- see `_grade_one`), a delta-mode sub-key has no
+    expected value of its own to check agreement against, so more than one match is
+    always reported as ambiguous rather than guessed at.
     """
     pattern = re.compile(pattern_str, re.IGNORECASE)
     matches = [c for c in claims if pattern.search(c.label)]
@@ -72,6 +82,7 @@ def _grade_one(
         key_desc = check.label_match if check.label_match is not None else "expected_delta_of"
         return False, (f"{key_desc!r}: fixture key {check.expected.key!r} not found in values.json")
     expected_value = fixtures[check.expected.key]
+    tolerance = check.resolved_tolerance_abs()
 
     if check.expected_delta_of is not None:
         delta = check.expected_delta_of
@@ -100,19 +111,38 @@ def _grade_one(
         if not matches:
             return False, f"{check.label_match!r}: missing claim (no key_numbers label matched)"
 
-        chosen = min(matches, key=lambda c: abs(c.value - expected_value))
-        multi_note = f" (chosen closest of {len(matches)} matches)" if len(matches) > 1 else ""
-
-        if chosen.unit != check.unit:
-            return False, (
-                f"{check.label_match!r}: matched claim {chosen.label!r} has "
-                f"unit={chosen.unit!r}, expected unit={check.unit!r}{multi_note}"
+        if len(matches) > 1:
+            agreeing = [
+                m
+                for m in matches
+                if m.unit == check.unit and abs(m.value - expected_value) <= tolerance
+            ]
+            values_desc = ", ".join(f"{m.label!r}={m.value}{m.unit}" for m in matches)
+            if len(agreeing) != len(matches):
+                return False, (
+                    f"FAIL {check.label_match!r}: ambiguous/inconsistent claims -- "
+                    f"{len(matches)} key_numbers labels matched but do not all agree with "
+                    f"expected {expected_value:.6g}{check.unit} (tolerance={tolerance}): "
+                    f"{values_desc}"
+                )
+            chosen = matches[0]
+            chosen_value = chosen.value
+            chosen_desc = (
+                f"claim {chosen.label!r}={chosen.value}{chosen.unit} "
+                f"({len(matches)} matches, all agreeing: {values_desc})"
             )
-        chosen_value = chosen.value
-        chosen_desc = f"claim {chosen.label!r}={chosen.value}{chosen.unit}{multi_note}"
-        source_desc = check.label_match
+            source_desc = check.label_match
+        else:
+            chosen = matches[0]
+            if chosen.unit != check.unit:
+                return False, (
+                    f"{check.label_match!r}: matched claim {chosen.label!r} has "
+                    f"unit={chosen.unit!r}, expected unit={check.unit!r}"
+                )
+            chosen_value = chosen.value
+            chosen_desc = f"claim {chosen.label!r}={chosen.value}{chosen.unit}"
+            source_desc = check.label_match
 
-    tolerance = check.resolved_tolerance_abs()
     diff = abs(chosen_value - expected_value)
     ok = diff <= tolerance
     verdict = "OK" if ok else "FAIL"

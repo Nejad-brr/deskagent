@@ -202,7 +202,11 @@ class CaseReport(BaseModel):
 
 
 def grade_case(
-    case: EvalCase, result: RunResult, known_tools: set[str], fixtures: dict[str, float]
+    case: EvalCase,
+    result: RunResult,
+    known_tools: set[str],
+    fixtures: dict[str, float],
+    trace_path: Path | None = None,
 ) -> dict[str, GraderResult]:
     """Apply the deterministic graders that apply to `case`/`result`.
 
@@ -215,6 +219,14 @@ def grade_case(
     P6, such a case produced an empty dict here and vanished from every
     `build_report` aggregate ("adversarial n=0"), indistinguishable from a
     case that was never run at all.
+
+    `trace_path` (Ticket T13) is this case's own JSONL trace file, threaded
+    into `grade_provenance` so its D1.2 trace-provenance check
+    (`find_fabricated_claims`) has the run's real tool_call results to check
+    `note.key_numbers` against -- both call sites below (`run_cases`,
+    `regrade_dir`) always pass a real path. Defaults to `None` (D1.2 skipped,
+    same as `grade_provenance` itself) only so offline tests that build a
+    `CaseReport`/`RunResult` by hand without a trace file on disk keep working.
     """
     grades: dict[str, GraderResult] = {}
 
@@ -226,7 +238,7 @@ def grade_case(
         note = result.note
         grades["numeric"] = grade_numeric(case, note.key_numbers, fixtures)
         grades["trajectory"] = grade_trajectory(case, note.tool_trajectory, known_tools)
-        grades["provenance"] = grade_provenance(case, note)
+        grades["provenance"] = grade_provenance(case, note, trace_path)
 
     return grades
 
@@ -282,7 +294,8 @@ def run_cases(
     for case in cases:
         outcome = outcomes[case.id]
         result = outcome.result
-        grades = grade_case(case, result, outcome.known_tools, fixtures)
+        trace_path = runs_dir / f"{case.id}.jsonl"
+        grades = grade_case(case, result, outcome.known_tools, fixtures, trace_path)
 
         reports.append(
             CaseReport(
@@ -292,7 +305,7 @@ def run_cases(
                 iterations=result.iterations,
                 cost_usd=result.cost_usd,
                 duration_ms=outcome.duration_ms,
-                trace_path=str(runs_dir / f"{case.id}.jsonl"),
+                trace_path=str(trace_path),
                 grades=grades,
                 note_error=_note_error(result),
             )
@@ -452,7 +465,7 @@ def regrade_dir(
             continue
 
         result = _reconstruct_run_result(run_end, _tool_call_names(trace_path))
-        grades = grade_case(case, result, known_tools, fixtures)
+        grades = grade_case(case, result, known_tools, fixtures, trace_path)
         reports.append(
             CaseReport(
                 case_id=case.id,
@@ -764,7 +777,7 @@ def _run_provenance_debug(case_id: str, *, model: str) -> None:
         )
         raise typer.Exit(code=1)
 
-    typer.echo(format_debug_dump(case, result.note))
+    typer.echo(format_debug_dump(case, result.note, trace_path))
     typer.echo(f"\ntrace: {trace_path}")
 
 

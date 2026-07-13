@@ -46,6 +46,7 @@ Model: `claude-sonnet-4-6` · Cases: 9
 - unsupported_number: '0.35' (unit=ratio) in context: ...iry, with negative SABR rho (−0.35 for 30Y, −0.21 for 2Y), indic...
 - unsupported_number: '0.21' (unit=ratio) in context: ...ive SABR rho (−0.35 for 30Y, −0.21 for 2Y), indicating left-skew...
 - matched_derived_delta: 3 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- trace check: all 14 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 ### risk_parallel_vs_sum_key_rate (36% supported)
 
@@ -67,6 +68,7 @@ The full 30-pillar key-rate run (both EST...
 - unsupported_number: '4.70' (unit=ratio) in context: ...allel DV01 (€8,865.22). The ~€4.70 difference is purely a discre...
 - unsupported_number: '4.70' (unit=ratio) in context: ... equivalence holds to within €4.70 on a €10 mm notional, well wi...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- fabricated_claim: 'Key-rate DV01 – Euribor 6M 10Y pillar' value=8869.92 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/risk_parallel_vs_sum_key_rate.jsonl
 
 ### risk_steepener_dv01_full_ladder_2y_negligible (74% supported)
 
@@ -90,6 +92,16 @@ The full 30-pillar key-rate run (both EST...
 - unsupported_number: '23.2' (unit=ratio) in context: ...lars — 7Y (−€26.6/bp), 25Y (−€23.2/bp), 30Y (+€33.4/bp) — it is ...
 - unsupported_number: '82.59' (unit=ratio) in context: ...CMS30. The parallel DV01 of −€82.59/bp reflects partial cancellat...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- fabricated_claim: 'ESTR 7Y pillar DV01' value=-26.56 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'ESTR 25Y pillar DV01' value=-23.17 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'ESTR 30Y pillar DV01' value=33.4 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'ESTR 5Y pillar DV01' value=-1.9 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'ESTR 3Y pillar DV01' value=2.62 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'ESTR 4Y pillar DV01' value=3.49 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'Euribor6M 5Y pillar DV01' value=4072.01 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'Euribor6M 7Y pillar DV01' value=-6154.52 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'Euribor6M 25Y pillar DV01' value=-1400.87 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
+- fabricated_claim: 'Euribor6M 30Y pillar DV01' value=3361.1 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
 
 ### risk_steepener_dv01_sign_and_dominant_pillar (82% supported)
 
@@ -97,11 +109,13 @@ The full 30-pillar key-rate run (both EST...
 - unsupported_number: 'EUR 6,155' (unit=eur) in context: ...**7Y pillar — negative DV01 (−EUR 6,155/bp).** The CMS 2Y leg is forw...
 - unsupported_number: 'EUR 83' (unit=eur) in context: ...ss the full pillar ladder is −EUR 83/bp, confirming a slight net s...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- trace check: all 9 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 ### risk_swap_dv01_default_pillars_10y_irs (92% supported)
 
 - unsupported_number: '1' (unit=ratio) in context: ...ifts the par rate essentially 1-for-1. Off-pillar sensitivity...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- fabricated_claim: 'Key-rate DV01 – Euribor 6M 10Y pillar' value=8869.92 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/risk_swap_dv01_default_pillars_10y_irs.jsonl
 
 ### rv_nss_cheap_rich_estr (27% supported)
 
@@ -230,6 +244,8 @@ The ...
 
 The NSS model is a 6-parameter smoother; it cannot...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- fabricated_claim: 'ESTR 10Y market zero rate' value=2.3741 unit=pct source_tool_call='analyze_rv_curve' matches no tool_call result in evals/runs/20260712T132047Z/rv_nss_cheap_rich_estr.jsonl
+- fabricated_claim: 'ESTR 10Y NSS fitted zero rate' value=2.3895 unit=pct source_tool_call='analyze_rv_curve' matches no tool_call result in evals/runs/20260712T132047Z/rv_nss_cheap_rich_estr.jsonl
 
 ### rv_nss_cheap_rich_euribor6m (29% supported)
 
@@ -317,6 +333,7 @@ The NSS model is a 6-parameter smoother; it cannot...
 - unsupported_number: '4' (unit=ratio) in context: ...und NSS fit quality apply — a 4-parameter parametric curve ca...
 - unsupported_number: '13' (unit=ratio) in context: ...urve cannot perfectly match a 13-pillar market ladder, and the...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- trace check: all 6 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 ### scenario_locality_2y_pillar_witness (80% supported)
 
@@ -332,6 +349,13 @@ The NSS model is a 6-parameter smoother; it cannot...
 The...
 - unsupported_number: '33' (unit=ratio) in context: ...ller (largest is ESTR 30Y at +33 EUR/bp), consistent with ESTR...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- fabricated_claim: 'Key-rate DV01: Euribor6M 30Y pillar' value=3361.1 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
+- fabricated_claim: 'Key-rate DV01: Euribor6M 5Y pillar' value=4072.01 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
+- fabricated_claim: 'Key-rate DV01: Euribor6M 7Y pillar' value=-6154.52 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
+- fabricated_claim: 'Key-rate DV01: ESTR 30Y pillar' value=33.4 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
+- fabricated_claim: 'Key-rate DV01: ESTR 25Y pillar' value=-23.17 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
+- fabricated_claim: 'Key-rate DV01: ESTR 7Y pillar' value=-26.56 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
+- fabricated_claim: 'Key-rate DV01: Euribor6M 25Y pillar' value=-1400.87 unit=eur source_tool_call='compute_key_rate_dv01' matches no tool_call result in evals/runs/20260712T132047Z/scenario_locality_2y_pillar_witness.jsonl
 
 
 ## Totals

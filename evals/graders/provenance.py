@@ -1,4 +1,5 @@
-"""Provenance grader (BLUEPRINT.md §6.3 #3, Ticket T9 decision D1, extended D1.1 by T10c P5).
+"""Provenance grader (BLUEPRINT.md §6.3 #3, Ticket T9 decision D1, extended D1.1 by T10c P5,
+D1.2 by T13).
 
 D1 (strict provenance rule, adopted after a manual trace audit): every
 number appearing in `DeskNote.thesis` or `DeskNote.analysis` must either
@@ -26,6 +27,21 @@ a restatement of something else. See `classify_numbers` / `_matches_derived_delt
 for the implementation and `grade_provenance` for how this classification is
 surfaced (as its own counted category, not folded into the plain
 "supported" bucket silently).
+
+D1.2 (trace-provenance check, Ticket T13, fixing a gap an external audit demonstrated):
+everything above -- D1 and D1.1 -- only ever checks that a PROSE number restates a
+`note.key_numbers` entry. Neither ever asked whether the `key_numbers` entries
+themselves are real: a `NumberedClaim` with a fabricated `value` and a plausible-looking
+`source_tool_call` (a real tool name that was simply never called with that result, or
+never called at all) restates itself trivially and sailed through both D1 and D1.1 at
+100%. D1.2 closes that gap by checking `note.key_numbers` directly against the run's own
+trace, independent of prose: `find_fabricated_claims` flags any non-assumption claim
+whose `value` matches no numeric field in any `tool_call` event's `result_summary` in the
+trace file. This runs only when `grade_provenance` is given a `trace_path` (the runner
+always has one; a hand-built unit test that only wants D1/D1.1 behavior may omit it, and
+D1.2 is then simply skipped -- see `grade_provenance`'s docstring). See
+`docs/decisions/ADR-005-trace-provenance-check.md` for the audit, the fix, and its
+documented residual limitation (value coincidence, not tool identity).
 
 Known limitations of the regex extraction (documented, not oversights --
 this is a regex over free-form model prose, not a parser):
@@ -112,10 +128,12 @@ not grader bugs, and are BLUEPRINT.md/CLAUDE.md's cue to fix the *prompt*
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
-from deskagent.core.schema import DeskNote
+from deskagent.core.schema import DeskNote, NumberedClaim
 from deskagent.prompts.desk_defaults import DESK_STANDARD_DEFAULTS
 from evals.graders.base import GraderResult
 from evals.schema import EvalCase
@@ -286,7 +304,19 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
 
 #: A number's provenance classification (Ticket T9b P2 instrumentation; "matched_assumption"
 #: added Ticket T10a for the system_v2.md assumption convention -- see classify_numbers).
-#: "matched_key_number": restates a note.key_numbers value with a real source_tool_call.
+#: "matched_key_number": the prose number restates a note.key_numbers value whose
+#:   source_tool_call is not the "assumption" sentinel below. CORRECTION (Ticket T13):
+#:   an earlier version of this line claimed this label meant the claim had "a real
+#:   source_tool_call" -- that was false, and was exactly the gap an external audit
+#:   found (see ADR-005): this classification only ever checks that the *value* equals
+#:   some key_numbers entry and that entry's source_tool_call isn't literally the string
+#:   "assumption". It never confirms source_tool_call names a tool actually dispatched in
+#:   the run, nor that the tool's result actually produced this value -- a fully
+#:   fabricated key_numbers entry with an invented value and a plausible tool name
+#:   classifies here and reads as "supported". That verification now exists, but lives
+#:   separately from this classification: `find_fabricated_claims`, checked directly
+#:   against note.key_numbers and the run's trace, wired into `grade_provenance` via its
+#:   `trace_path` parameter (D1.2, see this module's opening docstring).
 #: "matched_assumption": restates a note.key_numbers value whose source_tool_call is the
 #:   literal sentinel "assumption" (system_v2.md's C1 fix: an assumed default, e.g. an
 #:   unspecified leverage/floor/cap/notional/rho, registered with no real tool call behind
@@ -428,6 +458,108 @@ def _matches_derived_delta(number: ExtractedNumber, key_numbers: list[tuple[floa
     return False
 
 
+def _flatten_numeric_leaves(value: object) -> list[float]:
+    """Recursively collect every int/float leaf of a JSON-decoded dict/list/scalar.
+
+    `bool` is excluded even though `isinstance(True, int)` is true in Python --
+    a tool result's boolean field (there are none today, but nothing rules one
+    out) is not a candidate provenance value. Used only by
+    `load_trace_tool_call_numbers` below, on a `tool_call` event's already
+    JSON-decoded `result_summary` dict.
+    """
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int | float):
+        return [float(value)]
+    if isinstance(value, dict):
+        return [leaf for v in value.values() for leaf in _flatten_numeric_leaves(v)]
+    if isinstance(value, list):
+        return [leaf for v in value for leaf in _flatten_numeric_leaves(v)]
+    return []
+
+
+def load_trace_tool_call_numbers(trace_path: Path) -> list[float]:
+    """Every numeric leaf found in `trace_path`'s `tool_call` events' `result_summary`.
+
+    D1.2 (Ticket T13): this is the ground truth `find_fabricated_claims` checks
+    `note.key_numbers` values against. Reads the JSONL trace `deskagent.tracing.tracer.Tracer`
+    wrote during the run (or a hand-built one in a test) directly -- no re-execution, no
+    Tracer import, just `json.loads` per line, matching how `evals/run.py`'s own
+    `_last_run_end_event`/`_tool_call_names` already read trace files. Deliberately scoped
+    to each `tool_call` event's `result_summary` only, NOT its `args`: an argument is a
+    request the model made, not a number a tool produced, and D1.2's whole point is
+    verifying `key_numbers` values came from a tool's output. A malformed or missing line
+    is skipped, not raised (mirrors `_last_run_end_event`'s blank-line handling) -- one bad
+    line must not crash grading of an otherwise-usable trace file.
+    """
+    numbers: list[float] = []
+    for line in trace_path.read_text().splitlines():
+        if not line.strip():
+            continue
+        event = json.loads(line)
+        if event.get("type") != "tool_call":
+            continue
+        numbers.extend(_flatten_numeric_leaves(event.get("result_summary")))
+    return numbers
+
+
+def _claim_matches_trace(value: float, unit: str, trace_numbers: list[float]) -> bool:
+    """True if `value` (given `unit`) appears, within tolerance, among `trace_numbers`.
+
+    Same tolerance table and pct/bp conversion as `_matches_any`'s same-unit and
+    pct/bp-equivalence passes -- but `trace_numbers` are untagged plain floats (a
+    tool result field name, e.g. `ca_replication_bp`, encodes its unit in the name,
+    not in a form this function can read back out), so there is no unit filter on
+    the trace side, only on `value`'s own declared unit and its pct/bp opposite.
+
+    This is deliberately permissive in the direction of NOT accusing a real claim
+    (documented in ADR-005): if some unrelated tool_call result happens to contain
+    the same number for an unrelated reason (e.g. a `compute_ms` timing field that
+    coincidentally lands within tolerance of a real claim), that claim is accepted
+    as a false negative rather than flagged -- D1.2's goal is catching values that
+    appear NOWHERE in the trace, not auditing which specific field a claim came
+    from (see this module's D1.2 docstring section for the named residual gap:
+    correct value, wrong tool, is not detected).
+    """
+    tolerance = _ROUNDING_TOLERANCE_ABS[unit]
+    if any(abs(n - value) <= tolerance for n in trace_numbers):
+        return True
+
+    equivalent = _pct_bp_equivalent(value, unit)
+    if equivalent is not None:
+        equiv_value, equiv_unit = equivalent
+        equiv_tolerance = _ROUNDING_TOLERANCE_ABS[equiv_unit]
+        if any(abs(n - equiv_value) <= equiv_tolerance for n in trace_numbers):
+            return True
+
+    return False
+
+
+def find_fabricated_claims(note: DeskNote, trace_numbers: list[float]) -> list[NumberedClaim]:
+    """Every `note.key_numbers` claim whose value matches no tool_call result (D1.2, Ticket T13).
+
+    Skips `source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL` claims -- a documented
+    assumed desk default legitimately has no tool call behind it (the same exemption
+    `classify_numbers` gives them via `matched_assumption`). Every other claim must
+    have its value traceable to *some* `tool_call` event's `result_summary` in
+    `trace_numbers` (see `load_trace_tool_call_numbers`): this is the check that
+    closes the gap an external audit found -- `classify_numbers` above only ever
+    checks that a *prose* number restates a `key_numbers` entry; it never checked
+    that the `key_numbers` entries themselves are real. A claim that fails this is
+    called "fabricated" rather than "unsupported" (D1/D1.1's term) because it is a
+    strictly worse violation: the model didn't just fail to cite a tool call, it
+    invented a number and dressed it up with a `source_tool_call` that names no real
+    result -- see `grade_provenance`, which fails a case on this independently of
+    D1/D1.1's own pass/fail.
+    """
+    return [
+        claim
+        for claim in note.key_numbers
+        if claim.source_tool_call != ASSUMPTION_SOURCE_TOOL_CALL
+        and not _claim_matches_trace(claim.value, claim.unit, trace_numbers)
+    ]
+
+
 def is_supported_by_query(number: ExtractedNumber, case: EvalCase) -> bool:
     """True if `number` restates a number from `case.query` (pct/bp equivalence included).
 
@@ -508,53 +640,96 @@ def classify_numbers(
     return classified
 
 
-def grade_provenance(case: EvalCase, note: DeskNote) -> GraderResult:
-    """Grade D1/D1.1's provenance rule against `note.thesis` + `note.analysis`.
+def grade_provenance(
+    case: EvalCase, note: DeskNote, trace_path: Path | None = None
+) -> GraderResult:
+    """Grade D1/D1.1/D1.2's provenance rules against `note`.
 
-    A number is "supported" if it matches (within rounding) a
-    `note.key_numbers` value of the same unit, a number appearing in
-    `case.query` of the same unit, or (D1.1, Ticket T10c P5) the difference
-    of exactly two `note.key_numbers` values of the same unit. Everything
-    else is an unsupported_number violation. `score` is the fraction of
-    extracted numbers that are supported (1.0 if none were found at all).
+    D1/D1.1 (prose-restatement, unchanged): a number extracted from
+    `note.thesis` + `note.analysis` is "supported" if it matches (within
+    rounding) a `note.key_numbers` value of the same unit, a number appearing
+    in `case.query` of the same unit, or the difference of exactly two
+    `note.key_numbers` values of the same unit. Everything else is an
+    `unsupported_number` violation. `score` is the fraction of extracted
+    numbers that are supported (1.0 if none were found at all) -- D1.2 below
+    does not affect `score`, only `passed`.
+
+    D1.2 (trace-provenance, Ticket T13, only runs when `trace_path` is given):
+    every `note.key_numbers` claim not exempted by the "assumption" sentinel
+    must itself be traceable to some `tool_call` result in the trace at
+    `trace_path` -- see `find_fabricated_claims`. A case with at least one
+    `fabricated_claim` FAILS this grader regardless of the D1/D1.1 score: an
+    invented number dressed up with a plausible `source_tool_call` is a worse
+    violation than an un-cited prose number, since it corrupts the one place
+    (`key_numbers`) every other check treats as ground truth. `trace_path=None`
+    (the default) skips D1.2 entirely -- every pre-T13 caller, and any
+    hand-built unit test that only wants to exercise D1/D1.1, is unaffected.
     """
     classified = classify_numbers(case, note)
-    if not classified:
-        return GraderResult(
-            name="provenance",
-            passed=True,
-            score=1.0,
-            details=["no numbers found in thesis/analysis"],
-        )
-
     violations = [n for n, classification in classified if classification == "unsupported"]
     derived_delta_matches = [
         n for n, classification in classified if classification == "matched_derived_delta"
     ]
-    score = (len(classified) - len(violations)) / len(classified)
+    score = (len(classified) - len(violations)) / len(classified) if classified else 1.0
 
-    if violations:
+    fabricated_claims: list[NumberedClaim] = []
+    checkable_claims = [
+        c for c in note.key_numbers if c.source_tool_call != ASSUMPTION_SOURCE_TOOL_CALL
+    ]
+    if trace_path is not None and checkable_claims:
+        # Only reads the trace file when there's actually something in
+        # key_numbers to check against it -- a note with no (non-assumption)
+        # claims has nothing for D1.2 to flag, so skip the I/O rather than
+        # require every trace_path passed in to point at a real file on disk
+        # (a hand-built RunResult with an empty-key_numbers note, as several
+        # offline tests use, has no trace file at all).
+        trace_numbers = load_trace_tool_call_numbers(trace_path)
+        fabricated_claims = find_fabricated_claims(note, trace_numbers)
+
+    if not classified:
+        details = ["no numbers found in thesis/analysis"]
+    elif violations:
         details = [
             f"unsupported_number: {v.raw!r} (unit={v.unit}) in context: ...{v.context}..."
             for v in violations
         ]
     else:
         details = [f"all {len(classified)} extracted number(s) supported"]
-    # D1.1's own counted category (Ticket T10c P5) -- kept separate from the
-    # summary line above rather than folded into "supported" silently, so a
-    # report reader (and this ticket's before/after regrade table) can see
-    # exactly how much of a case's provenance score comes from the new,
-    # narrower derived-delta rule rather than a plain restatement.
-    details.append(
-        f"matched_derived_delta: {len(derived_delta_matches)} number(s) supported via D1.1's "
-        "derived-delta rule (difference of two key_numbers)"
-    )
 
-    return GraderResult(name="provenance", passed=not violations, score=score, details=details)
+    if classified:
+        # D1.1's own counted category (Ticket T10c P5) -- kept separate from
+        # the summary line above rather than folded into "supported"
+        # silently, so a report reader (and this ticket's before/after
+        # regrade table) can see exactly how much of a case's provenance
+        # score comes from the new, narrower derived-delta rule rather than
+        # a plain restatement.
+        details.append(
+            f"matched_derived_delta: {len(derived_delta_matches)} number(s) supported via D1.1's "
+            "derived-delta rule (difference of two key_numbers)"
+        )
+
+    if trace_path is not None:
+        # D1.2's own counted category (Ticket T13), independent of the prose
+        # checks above -- see this function's docstring.
+        if fabricated_claims:
+            details.extend(
+                f"fabricated_claim: {claim.label!r} value={claim.value} unit={claim.unit} "
+                f"source_tool_call={claim.source_tool_call!r} matches no tool_call result "
+                f"in {trace_path}"
+                for claim in fabricated_claims
+            )
+        else:
+            details.append(
+                f"trace check: all {len(note.key_numbers)} key_numbers claim(s) traceable to a "
+                "tool_call result (or exempt via the assumption sentinel)"
+            )
+
+    passed = not violations and not fabricated_claims
+    return GraderResult(name="provenance", passed=passed, score=score, details=details)
 
 
-def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
-    """Human-readable per-number classification dump for `--provenance-debug` (T9b P2).
+def format_debug_dump(case: EvalCase, note: DeskNote, trace_path: Path | None = None) -> str:
+    """Human-readable per-number classification dump for `--provenance-debug` (T9b P2, T13).
 
     Lists every number `extract_numbers` finds in `note.thesis` +
     `note.analysis`, its inferred unit, its classification
@@ -564,16 +739,38 @@ def format_debug_dump(case: EvalCase, note: DeskNote) -> str:
     before deciding whether to fix the regex, the D1 rule, or the system
     prompt. Deliberately not machine-parsed elsewhere -- this is for reading,
     not for another grader to consume.
+
+    When `trace_path` is given (Ticket T13), also appends a D1.2 section
+    listing every `note.key_numbers` claim `find_fabricated_claims` flags --
+    the same check `grade_provenance` fails a case on, surfaced here for
+    `--provenance-debug`'s human-auditing use case.
     """
     classified = classify_numbers(case, note)
     lines = [f"provenance debug: case={case.id!r} ({len(classified)} number(s) extracted)", ""]
     if not classified:
         lines.append("(no numbers found in thesis/analysis)")
-        return "\n".join(lines)
+    else:
+        for number, classification in classified:
+            lines.append(f"- {number.raw!r} (unit={number.unit}) -> {classification}")
+            lines.append(f"    context: ...{number.context}...")
 
-    for number, classification in classified:
-        lines.append(f"- {number.raw!r} (unit={number.unit}) -> {classification}")
-        lines.append(f"    context: ...{number.context}...")
+    if trace_path is not None:
+        trace_numbers = load_trace_tool_call_numbers(trace_path)
+        fabricated = find_fabricated_claims(note, trace_numbers)
+        lines.append("")
+        lines.append(
+            f"D1.2 trace check ({len(note.key_numbers)} key_numbers claim(s), trace={trace_path}):"
+        )
+        if fabricated:
+            for claim in fabricated:
+                lines.append(
+                    f"  - FABRICATED: {claim.label!r} value={claim.value} unit={claim.unit} "
+                    f"source_tool_call={claim.source_tool_call!r} -- matches no tool_call "
+                    "result in this trace"
+                )
+        else:
+            lines.append("  - all key_numbers claim(s) traceable (or exempt via assumption)")
+
     return "\n".join(lines)
 
 

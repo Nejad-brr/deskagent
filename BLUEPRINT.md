@@ -154,7 +154,7 @@ the next (you need the CMS forwards before pricing the spread option). Multi-age
 architectures pay off when subtasks are parallel and independent (broad research). Here they
 would add: context-handoff loss, 2–4× cost, and harder eval attribution — for no measured
 gain. Decision: **one agent, one loop, strong tools**. Revisit only if eval failures show
-planning-depth limits (record this in `docs/decisions/ADR-001.md`).
+planning-depth limits (record this in `docs/decisions/ADR-001-single-agent.md`).
 
 ### 3.3 Model routing policy
 

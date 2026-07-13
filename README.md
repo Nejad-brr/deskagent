@@ -112,9 +112,16 @@ loop, budgets, and eval machinery work on a different domain (`BLUEPRINT.md` §8
 `voltlib` roadmap item).
 
 Full design: [`BLUEPRINT.md`](BLUEPRINT.md). Design decisions with eval evidence:
-[`docs/decisions/`](docs/decisions/) (currently: [ADR-004](docs/decisions/ADR-004-flat-tool-inputs.md),
-the tool-input schema fix that took 8 blocked eval cases to 8/8 live successes — more ADRs
-land with Ticket T12).
+[`docs/decisions/`](docs/decisions/) —
+[ADR-001](docs/decisions/ADR-001-single-agent.md) (single-agent loop, not multi-agent),
+[ADR-002](docs/decisions/ADR-002-model-routing.md) (Sonnet default / Opus flag / Haiku
+rubric grader),
+[ADR-003](docs/decisions/ADR-003-provenance-rule.md) (provenance graded mechanically, not
+by confidence),
+[ADR-004](docs/decisions/ADR-004-flat-tool-inputs.md) (the tool-input schema fix that took
+8 blocked eval cases to 8/8 live successes), and
+[ADR-005](docs/decisions/ADR-005-trace-provenance-check.md) (closing the `key_numbers`
+trace-fabrication gap D1/D1.1 left open).
 
 ## Quickstart
 
@@ -154,6 +161,11 @@ Deliberate v1 scope cuts (`BLUEPRINT.md` §1.4):
 - **No RAG / document ingestion.** Different skill, different project.
 - **No live market data.** Synthetic market only (`eurates.data.synthetic`), which is a
   *requirement* for reproducible evals, not a shortcut.
+- **`eurates` is pinned to a tag** (`pyproject.toml`, currently `v0.1.0`). The fixtures
+  under `evals/fixtures/` and every committed scorecard were generated against that exact
+  version. Bumping the pin is not a routine dependency update: it invalidates ground
+  truth, so it must be followed by `python -m evals.fixtures.build` and a freshly dated,
+  re-committed scorecard before the new pin is trusted.
 - **No multi-agent orchestration.** A desk query is deep (sequential, conditioned steps),
   not wide (parallel, independent subtasks) — see `docs/decisions/ADR-001-single-agent.md`
   once Ticket T12 lands, or `BLUEPRINT.md` §3.2 for the reasoning now.

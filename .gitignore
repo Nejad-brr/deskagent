@@ -6,3 +6,8 @@ __pycache__/
 .ruff_cache/
 runs/*.jsonl
 .claude/settings.local.json
+
+# evals/runs/<timestamp>/ dirs are ad hoc by default -- only baseline runs that a
+# committed scorecard or doc references should be tracked (see evals/README.md).
+# To commit one intentionally: git add -f evals/runs/<timestamp>/
+evals/runs/*/

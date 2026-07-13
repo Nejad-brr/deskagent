@@ -18,6 +18,33 @@ version changed and which eval run measured it.
 - `scorecards/` — hand-curated, committed writeups of specific runs (interview
   artifacts, prompt-version comparisons). Not regenerated automatically.
 
+## Which `runs/` directories are committed, and why
+
+`evals/runs/*/` is gitignored by default (see `.gitignore`) — a run you launch locally
+stays local unless you `git add -f` it. The handful of run directories that *are*
+tracked are committed on purpose, not left over by accident: every one of them is cited
+by name from a committed scorecard, `docs/decisions/`, `deskagent/prompts/CHANGELOG.md`,
+or a test docstring, as the run backing a specific written claim. Before removing a
+tracked run directory, `grep -rn <its timestamp> .` first to confirm nothing still
+points to it.
+
+Keeping these traces in the repo is deliberate: it means a reader can regrade a
+committed run's raw traces with the *current* graders, and check that against a
+committed scorecard's numbers, with **no `ANTHROPIC_API_KEY` and no network call**:
+
+```bash
+# Re-grade a committed baseline run's traces with today's graders, offline:
+python -m evals.run --regrade evals/runs/20260712T132047Z
+
+# Compare the resulting report.md against evals/scorecards/2026-07-11_baseline_v2_full.md.
+# A diff means either the graders changed behavior since the scorecard was written, or
+# the scorecard needs updating -- not that the run itself is stale.
+```
+
+To add a new baseline: run the eval, write or update the scorecard that cites it, then
+force-add the run directory so it survives the gitignore rule:
+`git add -f evals/runs/<timestamp>/`.
+
 ## Running locally
 
 Everything below except `--dry-run` and `--regrade` makes real Anthropic API calls and

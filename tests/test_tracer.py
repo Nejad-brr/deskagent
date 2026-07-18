@@ -47,6 +47,15 @@ class _LookupOutput(BaseModel):
     rate_pct: float
 
 
+class _ManyPillarsOutput(BaseModel):
+    """Test-only Output shaped like a real multi-pillar tool result (e.g.
+    ComputeKeyRateDV01.Output.key_rate_dv01) -- a list long enough to exercise
+    _MAX_LIST_ITEMS' 8-item cap, used by the result_full/result_summary tests below."""
+
+    model_config = ConfigDict(extra="forbid")
+    pillar_dv01_eur: list[float]
+
+
 class LookupRateTool(Tool):
     """Test-only tool: looks up a fake rate for a tenor."""
 
@@ -196,6 +205,26 @@ def test_tool_call_summarizes_large_args_and_results(tmp_path):
     assert "more chars" in event["args"]["blob"]
     assert len(event["args"]["items"]) <= 9
     assert "more items" in event["args"]["items"][-1]
+
+
+def test_tool_call_result_full_is_not_truncated_while_result_summary_still_is(tmp_path):
+    """Ticket T18: result_summary keeps _summarize's 8-item cap (readability/viewer,
+    CLAUDE.md rule 7), but result_full -- read only by D1.2's trace-provenance check,
+    never by the model or the viewer -- must carry every item, including the 9th+ that
+    result_summary replaces with an "...<N more items>" string."""
+    tracer = Tracer(tmp_path / "run.jsonl")
+    pillars = [float(i) for i in range(12)]
+    tracer.tool_call(
+        name="compute_key_rate_dv01",
+        args={},
+        result=_ManyPillarsOutput(pillar_dv01_eur=pillars),
+        compute_ms=1.0,
+    )
+    event = _read_events(tracer.path)[0]
+
+    assert event["result_full"]["pillar_dv01_eur"] == pillars
+    assert len(event["result_summary"]["pillar_dv01_eur"]) == 9  # 8 items + sentinel
+    assert "more items" in event["result_summary"]["pillar_dv01_eur"][-1]
 
 
 @pytest.mark.slow

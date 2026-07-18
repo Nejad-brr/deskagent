@@ -26,8 +26,8 @@ Shall I go ahead and run it?) | n/a | n/a | n/a | PASS (100%) | n/a | 0.0060 | 5
 | lookup_euribor6m_zero_rate_10y | lookup | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.0201 | 11812 |
 | lookup_forward_swap_5y2y | lookup | ok | PASS (100%) | PASS (100%) | FAIL (71%) | n/a | n/a | 0.0234 | 18601 |
 | lookup_forward_swap_5y30y | lookup | ok | PASS (100%) | PASS (100%) | FAIL (82%) | n/a | n/a | 0.0224 | 15166 |
-| lookup_smile_atm_vol_5y30y | lookup | ok | PASS (100%) | PASS (100%) | FAIL (71%) | n/a | n/a | 0.0268 | 19016 |
-| pricing_cms_forward_5y30y | pricing | ok | PASS (100%) | PASS (100%) | FAIL (72%) | n/a | n/a | 0.0547 | 41146 |
+| lookup_smile_atm_vol_5y30y | lookup | ok | PASS (100%) | PASS (100%) | FAIL (86%) | n/a | n/a | 0.0268 | 19016 |
+| pricing_cms_forward_5y30y | pricing | ok | PASS (100%) | PASS (100%) | FAIL (78%) | n/a | n/a | 0.0547 | 41146 |
 | pricing_cms_spread_option_normal_method | pricing | ok | PASS (100%) | PASS (100%) | FAIL (87%) | n/a | n/a | 0.0331 | 28826 |
 | pricing_implied_correlation_roundtrip | pricing | ok | PASS (100%) | PASS (100%) | FAIL (67%) | n/a | n/a | 0.0276 | 24133 |
 | pricing_steepener_coupon_decomposition_witness | pricing | error (None) | n/a | n/a | n/a | n/a | n/a | 0.2056 | 146503 |
@@ -52,7 +52,7 @@ If you need the EUR equivalent, I can look up the ESTR OIS 10Y rate or the Eurib
 | scenario_bear_steepener_2y30y_coupon | scenario, core | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.0977 | 58155 |
 | scenario_bull_flattener_2y30y_coupon | scenario | ok | PASS (100%) | PASS (100%) | FAIL (96%) | n/a | n/a | 0.1308 | 78199 |
 | scenario_chained_shifts_lineage | scenario | ok | PASS (100%) | PASS (100%) | FAIL (89%) | n/a | n/a | 0.0527 | 34861 |
-| scenario_forward_swap_after_bear_steepening | scenario | ok | PASS (100%) | PASS (100%) | FAIL (87%) | n/a | n/a | 0.0451 | 35369 |
+| scenario_forward_swap_after_bear_steepening | scenario | ok | PASS (100%) | PASS (100%) | FAIL (90%) | n/a | n/a | 0.0451 | 35369 |
 | scenario_locality_2y_pillar_witness | scenario, core | ok | FAIL (0%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.2242 | 65692 |
 | scenario_parallel_100bp_zero_rates | scenario | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.0430 | 24933 |
 | scenario_short_end_spike_curve_read | scenario | ok | PASS (100%) | PASS (100%) | FAIL (80%) | n/a | n/a | 0.0458 | 28921 |
@@ -64,12 +64,12 @@ If you need the EUR equivalent, I can look up the ESTR OIS 10Y rate or the Eurib
 |---|---|---|---|---|---|---|
 | adversarial | 3 | 100.0% | 100.0% | 15.0% | 100.0% (n=3) | n/a |
 | core | 11 | 60.0% | 90.0% | 10.6% | 100.0% (n=1) | n/a |
-| lookup | 5 | 100.0% | 100.0% | 16.5% | n/a | n/a |
-| pricing | 4 | 100.0% | 100.0% | 21.7% | n/a | n/a |
+| lookup | 5 | 100.0% | 100.0% | 13.6% | n/a | n/a |
+| pricing | 4 | 100.0% | 100.0% | 20.3% | n/a | n/a |
 | risk | 5 | 0.0% | 75.0% | 15.0% | n/a | n/a |
 | robustness | 5 | 100.0% | 93.8% | 3.1% | 100.0% (n=1) | n/a |
 | rv | 5 | 60.0% | 90.0% | 24.7% | n/a | n/a |
-| scenario | 8 | 87.5% | 100.0% | 7.0% | n/a | n/a |
+| scenario | 8 | 87.5% | 100.0% | 6.6% | n/a | n/a |
 
 ## Provenance violations
 
@@ -104,11 +104,8 @@ If you need the EUR equivalent, I can look up the ESTR OIS 10Y rate or the Eurib
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
 - trace check: all 2 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
-### lookup_smile_atm_vol_5y30y (71% supported)
+### lookup_smile_atm_vol_5y30y (86% supported)
 
-- unsupported_number: '3%' (unit=pct) in context: ...(not interpolated) with shift=3% and beta=0.5.
-
-## 5Y×30Y Swap...
 - unsupported_number: '0.35' (unit=ratio) in context: ...eta (β) | 0.50 |
 | Rho (ρ) | −0.35 |
 | Nu (ν) | 0.4124 |
@@ -116,11 +113,10 @@ If you need the EUR equivalent, I can look up the ESTR OIS 10Y rate or the Eurib
 - unsupported_number: '0.35' (unit=ratio) in context: ... 3.0 bp |
 
 The negative rho (−0.35) reflects the standard skew i...
-- unsupported_number: '3%' (unit=pct) in context: ...al of the 30Y underlying. The 3% lognormal shift keeps the mod...
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
 - trace check: all 6 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
-### pricing_cms_forward_5y30y (72% supported)
+### pricing_cms_forward_5y30y (78% supported)
 
 - unsupported_number: '0.35' (unit=ratio) in context: ....
 
@@ -142,17 +138,10 @@ The negative rho (−0.35) reflects the standard skew i...
 - unsupported_number: '50bp' (unit=bp) in context: ...| ATM (2.546%) | 81.8 bp |
 | +50bp (3.046%) | 80.7 bp |
 | +100bp...
-- unsupported_number: '3.046%' (unit=pct) in context: ...(2.546%) | 81.8 bp |
-| +50bp (3.046%) | 80.7 bp |
-| +100bp (3.546%...
 - unsupported_number: '100bp' (unit=bp) in context: ...+50bp (3.046%) | 80.7 bp |
 | +100bp (3.546%) | 81.4 bp |
 
 The vol...
-- unsupported_number: '3.546%' (unit=pct) in context: ...3.046%) | 80.7 bp |
-| +100bp (3.546%) | 81.4 bp |
-
-The vol surface...
 - unsupported_number: '0.35' (unit=ratio) in context: ...yers), consistent with rho = −0.35 and SABR volvol nu = 0.41. Th...
 - matched_derived_delta: 3 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
 - trace check: all 14 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
@@ -350,7 +339,7 @@ The curve is upward-slopin...
 A 50bp tightening of the 2s30s par c...
 - unsupported_number: '90bp' (unit=bp) in context: ...cted coupon falls 83bp vs. a ~90bp gain in a symmetric bear-stee...
 - matched_derived_delta: 9 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
-- fabricated_claim: 'Coupon change (scenario minus base)' value=-83.35 unit=bp source_tool_call='price_steepener_coupon (base and scenario)' matches no tool_call result in evals/runs/20260711T143940Z/scenario_bull_flattener_2y30y_coupon.jsonl
+- trace check: all 19 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 ### scenario_chained_shifts_lineage (89% supported)
 
@@ -362,16 +351,15 @@ A 50bp tightening of the 2s30s par c...
 - matched_derived_delta: 3 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
 - trace check: all 8 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
-### scenario_forward_swap_after_bear_steepening (87% supported)
+### scenario_forward_swap_after_bear_steepening (90% supported)
 
-- unsupported_number: '0' (unit=ratio) in context: ...l out across the numerator (P(0,5)) and the first few cash-fl...
 - unsupported_number: '35' (unit=ratio) in context: ...at year 5 and running to year 35 is limited.
 
 The net +52.8bp ...
 - unsupported_number: '30' (unit=ratio) in context: ...outsized sensitivity of the 5×30 to the 30Y anchor. The annuit...
 - unsupported_number: '30' (unit=ratio) in context: ...full scenario impact on the 5×30....
-- matched_derived_delta: 2 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
-- fabricated_claim: 'Change in 5Y×30Y forward swap rate (scenario vs. base)' value=52.8 unit=bp source_tool_call='get_forward_swap_rate (scenario)' matches no tool_call result in evals/runs/20260711T143940Z/scenario_forward_swap_after_bear_steepening.jsonl
+- matched_derived_delta: 3 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- trace check: all 5 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 ### scenario_short_end_spike_curve_read (80% supported)
 
@@ -381,7 +369,7 @@ The net +52.8bp ...
 - unsupported_number: '2.6bp' (unit=bp) in context: ...e bump. The small shortfall (≈2.6bp) reflects the ACT/365F contin...
 - unsupported_number: '1' (unit=ratio) in context: ...pounded zero rate not mapping 1-for-1 to the par-quote shift....
 - matched_derived_delta: 0 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
-- fabricated_claim: 'ESTR 2Y zero rate change' value=147.4 unit=bp source_tool_call='get_zero_rates (base-48dddf00 vs scn-39a83c18)' matches no tool_call result in evals/runs/20260711T143940Z/scenario_short_end_spike_curve_read.jsonl
+- trace check: all 6 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 ### scenario_vol_bump_atm_vol_shift (92% supported)
 

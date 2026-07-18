@@ -2,8 +2,11 @@ id: lookup_forward_swap_5y30y
 tags: [lookup]
 query: "What's the forward swap rate for a swaption expiring in 5 years on the 30-year underlying?"
 ground_truth:
+  # Ticket T20 full label_match sweep: hardened proactively, same collision
+  # family as lookup_forward_swap_5y2y's sibling case (a "...forward swap
+  # annuity" claim also matches bare tenor+"forward").
   numeric:
-    - label_match: "30y.*forward|forward.*30y"
+    - label_match: "(?=.*forward)(?=.*\\b30y\\b)(?=.*\\brate\\b)"
       expected: {source: fixture, key: fwd_swap_5y30y_pct}
       unit: pct
   trajectory:

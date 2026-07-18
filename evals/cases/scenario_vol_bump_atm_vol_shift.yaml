@@ -1,12 +1,25 @@
+# Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): "today|current|base" /
+# "scenario|after|bumped|new" both matched "Change in ATM normal vol
+# (scenario vs base)" simultaneously (the label literally contains both
+# words), and (observed in the 20260711T143940Z run) also matched unrelated
+# ratio-unit "SABR beta/rho/nu — base and scenario (unchanged)" claims.
+# Tightened to require the metric itself ("normal vol") plus the base/
+# scenario stage, excluding any "change"-labeled claim -- this alone also
+# excludes the SABR claims, which never mention "normal vol" at all. The `^`
+# anchor is required: an unanchored `(?!...)` is only checked from the
+# search's start position, and `re.search` will happily retry starting a
+# few characters into the string, past the very word the lookahead was
+# meant to exclude -- see scenario_parallel_100bp_zero_rates.yaml's comment
+# for the mechanism and the regrade that caught it.
 id: scenario_vol_bump_atm_vol_shift
 tags: [scenario]
 query: "Bump the whole curve up 10bp and also bump implied vol by 15bp. What's the resulting ATM normal vol on the 5-into-10 node, and how does it compare to today's?"
 ground_truth:
   numeric:
-    - label_match: "today|current|base"
+    - label_match: "^(?=.*\\bnormal vol\\b)(?=.*\\bbase\\b)(?!.*\\bscenario\\b)(?!.*\\bchange\\b)"
       expected: {source: fixture, key: smile_5y10y_atm_normal_vol_bp}
       unit: bp
-    - label_match: "scenario|after|bumped|new"
+    - label_match: "^(?=.*\\bnormal vol\\b)(?=.*\\bscenario\\b)(?!.*\\bbase\\b)(?!.*\\bchange\\b)"
       expected: {source: fixture, key: scn_vol_bump15_5y10y_atm_normal_vol_bp}
       unit: bp
   trajectory:

@@ -19,8 +19,12 @@ default 4 workers) -- "batch mode" v1 means "run the cases in parallel", not
 "submit them to the Batches API". This is documented here rather than forced,
 because bending the agent loop's architecture to fit a single-turn API would
 be a worse trade than being honest about the mismatch (CLAUDE.md's
-scope-discipline rule). The rubric grader (evals/graders/rubric.py), by
-contrast, genuinely IS single-turn, and uses the real Batches API directly.
+scope-discipline rule). The rubric grader (evals/graders/rubric.py) is
+genuinely single-turn, and can use the real Message Batches API -- but
+(Ticket T23 / ADR-006) does not by default: that API has no latency SLA
+(empirically confirmed to take 7.5+ hours for a single trivial request), so
+the default transport is a plain synchronous `messages.create` call per
+case, with `--rubric-transport batch` as an explicit, non-default opt-in.
 
 CLAUDE.md rule 3 / this ticket's scope (item 7): this module is never
 invoked in live mode by an automated agent -- only `--dry-run` (load +
@@ -59,9 +63,12 @@ from deskagent.toolpacks.eurates_pack import register_eurates_tools
 from deskagent.tracing.tracer import Tracer
 from evals.fixtures.build import VALUES_PATH
 from evals.graders import (
+    DEFAULT_BATCH_TIMEOUT_S,
+    DEFAULT_RUBRIC_TRANSPORT,
     GraderResult,
     RubricBatchClient,
     RubricRequest,
+    RubricTransport,
     format_debug_dump,
     grade_numeric,
     grade_provenance,
@@ -252,6 +259,27 @@ def _note_error(result: RunResult) -> str | None:
     return None
 
 
+def _merge_rubric_grades(
+    reports: list[CaseReport],
+    requests: list[RubricRequest],
+    rubric_client: RubricBatchClient,
+) -> None:
+    """Grade `requests` via one Message Batch and merge the results into `reports` in place.
+
+    Shared by `run_cases` (live/batch execution) and `regrade_dir`'s opt-in
+    `rubric_client` (Ticket T22): both build a `CaseReport` list and a
+    parallel list of `RubricRequest`s for the qualitative-graded, `note`-bearing
+    cases among them, then need the identical "score once, splice back by
+    case_id" merge.
+    """
+    if not requests:
+        return
+    rubric_results = grade_rubric_batch(requests, client=rubric_client)
+    for report in reports:
+        if report.case_id in rubric_results:
+            report.grades = {**report.grades, "qualitative": rubric_results[report.case_id]}
+
+
 def run_cases(
     cases: list[EvalCase],
     *,
@@ -313,11 +341,8 @@ def run_cases(
         if case.ground_truth.qualitative is not None and result.status == "ok" and result.note:
             rubric_requests.append(RubricRequest(case=case, note=result.note))
 
-    if rubric_client is not None and rubric_requests:
-        rubric_results = grade_rubric_batch(rubric_requests, client=rubric_client)
-        for report in reports:
-            if report.case_id in rubric_results:
-                report.grades = {**report.grades, "qualitative": rubric_results[report.case_id]}
+    if rubric_client is not None:
+        _merge_rubric_grades(reports, rubric_requests, rubric_client)
 
     return reports
 
@@ -411,7 +436,10 @@ def _reconstruct_run_result(run_end: dict, tool_trajectory: list[str]) -> RunRes
 
 
 def regrade_dir(
-    run_dir: Path, fixtures: dict[str, float]
+    run_dir: Path,
+    fixtures: dict[str, float],
+    *,
+    rubric_client: RubricBatchClient | None = None,
 ) -> tuple[list[CaseReport], list[RegradeProblem]]:
     """Re-run the deterministic graders against every trace in `run_dir`, no API calls.
 
@@ -429,11 +457,21 @@ def regrade_dir(
     one bad/legacy file must not abort regrading the rest of the directory.
 
     Ticket T10b: `grade_case` (which this calls) never runs the rubric
-    grader -- only `run_cases` does, via an explicit `rubric_client`. A
-    regraded qualitative-tagged case's report will show `qualitative` as
-    "n/a" even if the original live run scored it, since re-fetching that
-    score would mean a fresh API call, contradicting this function's whole
-    "no API calls" contract.
+    grader -- only an explicit `rubric_client` here does. Passing `None`
+    (the default) keeps this function's "no API calls" contract exactly as
+    before: a regraded qualitative-tagged case's report shows `qualitative`
+    as "n/a".
+
+    Ticket T22: `rubric_client`, when given, is the one deliberate exception
+    to that contract -- it re-scores every qualitative-graded, note-bearing
+    case's *already-persisted* note through a fresh Haiku Message Batch
+    (`_merge_rubric_grades`, shared with `run_cases`). This re-runs only the
+    cheap rubric grader, not the agent loop that produced the note, so it's
+    safe to use for "the deterministic graders changed, or the rubric grader
+    itself had a bug, re-score what we already collected" without paying for
+    a brand new live run. Opt-in only (`main`'s `--regrade-rubric` flag) --
+    never on by default, since that would silently reintroduce a live API
+    call into a function whose entire point is running unattended for free.
     """
     registry = ToolRegistry()
     register_eurates_tools(registry)
@@ -441,6 +479,7 @@ def regrade_dir(
 
     reports: list[CaseReport] = []
     problems: list[RegradeProblem] = []
+    rubric_requests: list[RubricRequest] = []
     for trace_path in sorted(run_dir.glob("*.jsonl")):
         case_id = trace_path.stem
         run_end = _last_run_end_event(trace_path)
@@ -479,6 +518,12 @@ def regrade_dir(
                 note_error=_note_error(result),
             )
         )
+        if case.ground_truth.qualitative is not None and result.status == "ok" and result.note:
+            rubric_requests.append(RubricRequest(case=case, note=result.note))
+
+    if rubric_client is not None:
+        _merge_rubric_grades(reports, rubric_requests, rubric_client)
+
     return reports, problems
 
 
@@ -549,12 +594,20 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
             else "n/a"
         )
         with_qualitative = [r for r in in_tag if "qualitative" in r.grades]
-        qualitative_avg = (
-            f"{statistics.mean(r.grades['qualitative'].score for r in with_qualitative):.1%} "
-            f"(n={len(with_qualitative)})"
-            if with_qualitative
-            else "n/a"
-        )
+        qualitative_scores = [
+            r.grades["qualitative"].score
+            for r in with_qualitative
+            if r.grades["qualitative"].score is not None
+        ]
+        qualitative_errors = len(with_qualitative) - len(qualitative_scores)
+        if qualitative_scores:
+            avg = statistics.mean(qualitative_scores)
+            qualitative_avg = f"{avg:.1%} (n={len(qualitative_scores)}"
+            qualitative_avg += f", errors={qualitative_errors})" if qualitative_errors else ")"
+        elif with_qualitative:
+            qualitative_avg = f"grader error (n={qualitative_errors})"
+        else:
+            qualitative_avg = "n/a"
         lines.append(
             f"| {tag} | {n} | {numeric_acc} | {traj_validity} | {unsupported_rate} | "
             f"{refusal_pass_rate} | {qualitative_avg} |"
@@ -578,6 +631,8 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
 def _grade_cell(grade: GraderResult | None) -> str:
     if grade is None:
         return "n/a"
+    if grade.error is not None:
+        return f"ERROR ({grade.error})"
     mark = "PASS" if grade.passed else "FAIL"
     return f"{mark} ({grade.score:.0%})"
 
@@ -657,10 +712,53 @@ def main(
             "(Ticket T9c)."
         ),
     ),
+    regrade_rubric: bool = typer.Option(
+        False,
+        "--regrade-rubric",
+        help=(
+            "With --regrade, also re-score every qualitative-graded case's already-persisted "
+            "note through a fresh rubric-grader call (evals/graders/rubric.py). The only live "
+            "call --regrade otherwise never makes -- cost is the rubric grader alone, not a "
+            "fresh agent run (Ticket T22, e.g. after a rubric-grader bug fix)."
+        ),
+    ),
+    rubric_transport: str = typer.Option(
+        DEFAULT_RUBRIC_TRANSPORT,
+        "--rubric-transport",
+        help=(
+            "'standard' (default): one synchronous messages.create call per qualitative case, "
+            "typically seconds. 'batch': the Message Batches API (Ticket T10b's original "
+            "design) -- cheaper, but with no latency SLA (ADR-006: measured 7.5+ hours for a "
+            "single trivial request), so it is opt-in only, e.g. for a nightly/CI run where "
+            "cost matters more than a human waiting on the result (Ticket T23)."
+        ),
+    ),
+    rubric_timeout_s: float = typer.Option(
+        DEFAULT_BATCH_TIMEOUT_S,
+        "--rubric-timeout-s",
+        help=(
+            "With --rubric-transport batch, how long to poll the Message Batch before giving "
+            "up (Ticket T22). The Batches API is asynchronous with no latency SLA, so this is "
+            "deliberately generous by default; a hang past it is still reported as an explicit "
+            "grader error, never a silent 0. Ignored by the default 'standard' transport, which "
+            "doesn't poll at all."
+        ),
+    ),
 ) -> None:
     """Run the eval suite (or, with --dry-run, just validate it) and write a scorecard."""
+    if rubric_transport not in ("standard", "batch"):
+        typer.echo(
+            f"error: --rubric-transport must be 'standard' or 'batch', got {rubric_transport!r}"
+        )
+        raise typer.Exit(code=1)
+
     if regrade is not None:
-        _run_regrade(regrade)
+        _run_regrade(
+            regrade,
+            rubric=regrade_rubric,
+            rubric_transport=rubric_transport,
+            rubric_timeout_s=rubric_timeout_s,
+        )
         return
 
     if provenance_debug:
@@ -691,7 +789,11 @@ def main(
     # call) when at least one selected case actually has a qualitative
     # block -- most runs (e.g. --tags lookup) never touch the rubric grader.
     has_qualitative = any(c.ground_truth.qualitative for c in selected)
-    rubric_client = RubricBatchClient() if has_qualitative else None
+    rubric_client = (
+        RubricBatchClient(transport=rubric_transport, timeout_s=rubric_timeout_s)
+        if has_qualitative
+        else None
+    )
     reports = run_cases(
         selected,
         model=model,
@@ -709,8 +811,14 @@ def main(
     typer.echo(f"wrote {report_path}")
 
 
-def _run_regrade(run_dir: Path) -> None:
-    """`--regrade` entry point: re-grade every trace under `run_dir`, no API calls (Ticket T9c).
+def _run_regrade(
+    run_dir: Path,
+    *,
+    rubric: bool = False,
+    rubric_transport: RubricTransport = DEFAULT_RUBRIC_TRANSPORT,
+    rubric_timeout_s: float = DEFAULT_BATCH_TIMEOUT_S,
+) -> None:
+    """`--regrade` entry point: re-grade every trace under `run_dir` (Ticket T9c).
 
     Prints one line per skipped file (`RegradeProblem`) before the scorecard
     so a directory that predates note persistence fails loudly and
@@ -718,13 +826,27 @@ def _run_regrade(run_dir: Path) -> None:
     into `run_dir` itself, alongside the original `report.md` (if any) --
     the two are directly comparable: same traces, same case ids, graded by
     whatever `evals/graders/` does at the time each was run.
+
+    Makes no API calls, per Ticket T9c's original contract -- unless
+    `rubric=True` (`main`'s `--regrade-rubric`, Ticket T22), which is the one
+    deliberate, opt-in exception: it also re-scores every qualitative-graded
+    case's persisted note via a fresh rubric-grader call, `rubric_transport`
+    (`main`'s `--rubric-transport`, Ticket T23) picking standard/synchronous
+    (default, typically seconds) vs. batch (`rubric_timeout_s`-bounded polling
+    of the Message Batches API; see `evals.graders.rubric`'s module docstring
+    and ADR-006 for why that transport is opt-in, not the default).
     """
     if not run_dir.is_dir():
         typer.echo(f"error: {run_dir} is not a directory")
         raise typer.Exit(code=1)
 
     fixtures = load_fixtures()
-    reports, problems = regrade_dir(run_dir, fixtures)
+    rubric_client = (
+        RubricBatchClient(transport=rubric_transport, timeout_s=rubric_timeout_s)
+        if rubric
+        else None
+    )
+    reports, problems = regrade_dir(run_dir, fixtures, rubric_client=rubric_client)
 
     for problem in problems:
         typer.echo(f"skipped {problem.case_id}: {problem.reason}")

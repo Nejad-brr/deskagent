@@ -220,6 +220,60 @@ def test_regrade_dir_handles_error_and_out_of_scope_statuses_without_crashing(tm
     assert reports[0].grades == {}
 
 
+def test_regrade_dir_without_rubric_client_leaves_qualitative_as_na(tmp_path):
+    """Default `regrade_dir` behavior is unchanged (Ticket T9c's "no API calls" contract):
+    a qualitative-graded case's persisted note is not re-scored unless a
+    `rubric_client` is explicitly passed (Ticket T22).
+    """
+    scenario_note = _VALID_NOTE.model_copy(update={"tool_trajectory": ["create_market_session"]})
+    _write_run_end_trace(tmp_path / "scenario_locality_2y_pillar_witness.jsonl", note=scenario_note)
+
+    reports, problems = regrade_dir(tmp_path, fixtures={})
+
+    assert problems == []
+    assert "qualitative" not in reports[0].grades
+
+
+def test_regrade_dir_with_rubric_client_rescoores_qualitative_via_batch(tmp_path):
+    """Ticket T22: `--regrade-rubric` re-scores a qualitative-graded case's already-
+    persisted note through a fresh Haiku Message Batch, without touching the
+    "no API calls" contract for anything else in `regrade_dir`.
+    """
+    scenario_note = _VALID_NOTE.model_copy(update={"tool_trajectory": ["create_market_session"]})
+    _write_run_end_trace(tmp_path / "scenario_locality_2y_pillar_witness.jsonl", note=scenario_note)
+    fake_client = _FakeRubricClient(
+        {"scenario_locality_2y_pillar_witness": (2, "cites the pillar locality clearly")}
+    )
+
+    reports, problems = regrade_dir(tmp_path, fixtures={}, rubric_client=fake_client)
+
+    assert problems == []
+    assert fake_client.requests_seen == ["scenario_locality_2y_pillar_witness"]
+    grade = reports[0].grades["qualitative"]
+    assert grade.passed is True
+    assert grade.score == 1.0
+
+
+def test_regrade_dir_with_rubric_client_surfaces_error_not_zero(tmp_path):
+    scenario_note = _VALID_NOTE.model_copy(update={"tool_trajectory": ["create_market_session"]})
+    _write_run_end_trace(tmp_path / "scenario_locality_2y_pillar_witness.jsonl", note=scenario_note)
+    fake_client = _FakeRubricClient(
+        {
+            "scenario_locality_2y_pillar_witness": (
+                None,
+                "grader error: batch did not complete within 900s (status='in_progress')",
+            )
+        }
+    )
+
+    reports, problems = regrade_dir(tmp_path, fixtures={}, rubric_client=fake_client)
+
+    assert problems == []
+    grade = reports[0].grades["qualitative"]
+    assert grade.score is None
+    assert grade.error is not None
+
+
 def test_build_report_renders_qualitative_column():
     grades = {
         "numeric": GraderResult(name="numeric", passed=True, score=1.0, details=["ok"]),
@@ -592,6 +646,48 @@ def test_run_cases_rubric_client_populates_qualitative_grade(tmp_path):
     assert by_id["scenario_locality_2y_pillar_witness"].grades["qualitative"].passed is True
     assert by_id["scenario_locality_2y_pillar_witness"].grades["qualitative"].score == 1.0
     assert "qualitative" not in by_id["lookup_estr_zero_rates_multi_tenor"].grades
+
+
+def test_run_cases_rubric_client_error_surfaces_as_error_not_zero_score(tmp_path):
+    """Ticket T22: a rubric grader failure (e.g. a timed-out batch) must produce a
+    GraderResult with `error` set and `score=None` -- never a passing/failing 0-2
+    score indistinguishable from a real bad grade.
+    """
+    qualitative_case = _case(
+        "scenario_locality_2y_pillar_witness",
+        qualitative=QualitativeCheck(rubric="must cite DV01", min_score=1),
+    )
+
+    def strategy(case, model, trace_path, budget):
+        return _ok_outcome(note=_note())
+
+    fake_client = _FakeRubricClient(
+        {
+            "scenario_locality_2y_pillar_witness": (
+                None,
+                "grader error: batch did not complete within 900s (status='in_progress')",
+            )
+        }
+    )
+
+    reports = run_cases(
+        [qualitative_case],
+        model="claude-sonnet-4-6",
+        runs_dir=tmp_path,
+        fixtures={},
+        strategy=strategy,
+        rubric_client=fake_client,
+    )
+
+    grade = reports[0].grades["qualitative"]
+    assert grade.score is None
+    assert grade.passed is None
+    assert grade.error is not None
+    assert "did not complete" in grade.error
+
+    report_text = build_report(reports, model="claude-sonnet-4-6", timestamp="t")
+    assert "ERROR (grader error: batch did not complete" in report_text
+    assert "grader error (n=1) |" in report_text
 
 
 def test_run_cases_no_rubric_client_skips_qualitative_grading_entirely(tmp_path):

@@ -20,17 +20,22 @@ id: lookup_estr_zero_rates_multi_tenor
 tags: [lookup, core]
 query: "Pull the ESTR zero-coupon rates at 2Y, 5Y, 10Y and 30Y so I can eyeball the curve shape."
 ground_truth:
+  # Ticket T20 full label_match sweep: bare "estr"+tenor also matched this
+  # case's own "ESTR NY discount factor" claims (same curve, same tenor,
+  # wrong metric, ratio unit) -- confirmed ambiguous on 4/4 traces this case
+  # appears in. Tightened to also require "zero rate"; lookahead-only (no
+  # negative lookahead), so no `^` anchor bug risk here.
   numeric:
-    - label_match: "estr.*2y|2y.*estr"
+    - label_match: "(?=.*estr)(?=.*\\b2y\\b)(?=.*\\bzero rate\\b)"
       expected: {source: fixture, key: estr_zero_2y_pct}
       unit: pct
-    - label_match: "estr.*5y|5y.*estr"
+    - label_match: "(?=.*estr)(?=.*\\b5y\\b)(?=.*\\bzero rate\\b)"
       expected: {source: fixture, key: estr_zero_5y_pct}
       unit: pct
-    - label_match: "estr.*10y|10y.*estr"
+    - label_match: "(?=.*estr)(?=.*\\b10y\\b)(?=.*\\bzero rate\\b)"
       expected: {source: fixture, key: estr_zero_10y_pct}
       unit: pct
-    - label_match: "estr.*30y|30y.*estr"
+    - label_match: "(?=.*estr)(?=.*\\b30y\\b)(?=.*\\bzero rate\\b)"
       expected: {source: fixture, key: estr_zero_30y_pct}
       unit: pct
   trajectory:

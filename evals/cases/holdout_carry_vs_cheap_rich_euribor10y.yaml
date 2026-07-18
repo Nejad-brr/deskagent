@@ -1,0 +1,40 @@
+# HOLDOUT CASE (Ticket T21, BLUEPRINT.md §10). Measured ONCE, never re-tuned.
+# See holdout_swap_vs_steepener_comparison.yaml's header for the full rule
+# this case is bound by -- same rule, not repeated verbatim here.
+#
+# Angle: RV combining carry/roll-down AND NSS cheap/rich in one question,
+# on the SAME tenor. The existing rv-tagged cases test these two tools
+# separately; a real trader question is usually "is the cheap/rich signal
+# worth more or less than what I pick up holding it" -- this forces the
+# agent to call both tools and reason about them together, not just report
+# two disconnected numbers.
+#
+# Fixtures reused, not duplicated: nss_euribor6m_10y_residual_bp and
+# carry_euribor6m_10y_3m_total_bp already exist (same tenor/curve/horizon
+# other committed cases use) -- see evals/fixtures/build.py.
+id: holdout_carry_vs_cheap_rich_euribor10y
+tags: [holdout]
+query: "The Euribor 6M 10Y point -- is it cheap or rich versus a smooth fit, and does the carry-plus-roll I'd pick up holding it for 3 months actually make up for that, or should I not bother?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*euribor)(?=.*10y)(?=.*(residual|cheap|rich))"
+      expected: {source: fixture, key: nss_euribor6m_10y_residual_bp}
+      unit: bp
+    - label_match: "^(?=.*euribor)(?=.*10y)(?=.*(total|carry.*roll|roll.*carry))"
+      expected: {source: fixture, key: carry_euribor6m_10y_3m_total_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, analyze_rv_curve, compute_carry_rolldown]
+    must_call_counts: {analyze_rv_curve: 1, compute_carry_rolldown: 1}
+    must_not_call: []
+  qualitative:
+    rubric: >
+      The note must state a clear view on whether the carry-plus-roll
+      compensates for the cheap/rich read (e.g. "rich by Xbp but carry
+      picks up more than that" or the reverse), not just list the two
+      numbers side by side with no synthesis. Score 0 if only one of the
+      two figures is discussed, or if both are stated with no relationship
+      drawn between them; 1 if both are mentioned and loosely connected;
+      2 if the note explicitly compares the magnitudes and states whether
+      carry offsets the rich/cheap signal.
+    min_score: 1

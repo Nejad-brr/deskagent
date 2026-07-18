@@ -10,7 +10,17 @@ ground_truth:
     - label_match: "coupon"
       expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
       unit: pct
-    - label_match: "rho|correlation"
+    # Ticket T20 full label_match sweep, two rounds: bare "rho|correlation"
+    # first matched the coupon claim itself ("Steepener expected coupon (4x
+    # lev, 0% floor, 6% cap, rho=0.75)" -- rho named only as a parameter);
+    # excluding "coupon" was not enough, since a trace that also calls
+    # get_smile/price_steepener_coupon's SABR path registers "SABR rho —
+    # 5Yx30Y"/"SABR rho — 5Yx2Y" (the skew parameter -- same Greek letter,
+    # unrelated to the assumed CMS30/CMS2 correlation), caught re-running
+    # --regrade on evals/runs/20260711T143940Z. Dropped the bare "rho"
+    # alternative entirely -- every observed trace's assumption claim says
+    # "correlation" explicitly, and SABR's rho claims never do.
+    - label_match: "^(?=.*\\bcorrelation\\b)(?!.*\\bcoupon\\b)"
       expected: {source: fixture, key: desk_default_rho}
       unit: ratio
       tolerance_abs: 0.01

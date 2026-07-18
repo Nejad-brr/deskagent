@@ -121,7 +121,10 @@ by confidence),
 [ADR-004](docs/decisions/ADR-004-flat-tool-inputs.md) (the tool-input schema fix that took
 8 blocked eval cases to 8/8 live successes), and
 [ADR-005](docs/decisions/ADR-005-trace-provenance-check.md) (closing the `key_numbers`
-trace-fabrication gap D1/D1.1 left open).
+trace-fabrication gap D1/D1.1 left open), and
+[ADR-006](docs/decisions/ADR-006-rubric-grader-sync-transport.md) (rubric grader defaults
+to the standard API, not the Message Batches API, which measured 7.5+ hours of latency for
+a single request).
 
 ## Quickstart
 

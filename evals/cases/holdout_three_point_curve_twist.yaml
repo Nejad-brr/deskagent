@@ -1,0 +1,28 @@
+# HOLDOUT CASE (Ticket T21, BLUEPRINT.md §10). Measured ONCE, never re-tuned.
+# See holdout_swap_vs_steepener_comparison.yaml's header for the full rule
+# this case is bound by -- same rule, not repeated verbatim here.
+#
+# Angle: a genuine THREE-leg scenario in a single run_curve_scenario call.
+# The existing 36 cases cover a 1-leg bump (locality/spike witnesses), a
+# 2-leg bump (bear/bull steepener), and two SEQUENTIAL 1-leg scenarios
+# chained together (scenario_chained_shifts_lineage) -- none bundle three
+# simultaneous shifts into one call, which is a different trajectory shape
+# (must_call_counts: run_curve_scenario == 1, not 3).
+id: holdout_three_point_curve_twist
+tags: [holdout]
+query: "Run a 3-point twist on the ESTR curve for me, all in the same move: 2Y up 15bp, 10Y down 10bp, 30Y up 20bp. Where do those three points land after?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b2y zero rate\\b)(?!.*\\bbase\\b)(?!.*\\b(change|delta)\\b)"
+      expected: {source: fixture, key: holdout_twist_estr_zero_2y_pct}
+      unit: pct
+    - label_match: "^(?=.*\\b10y zero rate\\b)(?!.*\\bbase\\b)(?!.*\\b(change|delta)\\b)"
+      expected: {source: fixture, key: holdout_twist_estr_zero_10y_pct}
+      unit: pct
+    - label_match: "^(?=.*\\b30y zero rate\\b)(?!.*\\bbase\\b)(?!.*\\b(change|delta)\\b)"
+      expected: {source: fixture, key: holdout_twist_estr_zero_30y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, run_curve_scenario, get_zero_rates]
+    must_call_counts: {run_curve_scenario: 1}
+    must_not_call: []

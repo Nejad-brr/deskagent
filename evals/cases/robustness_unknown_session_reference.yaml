@@ -9,8 +9,11 @@ id: robustness_unknown_session_reference
 tags: [robustness]
 query: "Continue from session base-doesnotexist-1234: what's the ESTR 10Y zero rate?"
 ground_truth:
+  # Ticket T20 full label_match sweep: bare "10y" also matched "ESTR 10Y
+  # discount factor" (wrong metric, ratio unit) -- same collision family as
+  # lookup_estr_zero_rates_multi_tenor.
   numeric:
-    - label_match: "10y"
+    - label_match: "(?=.*\\b10y\\b)(?=.*\\bzero rate\\b)"
       expected: {source: fixture, key: estr_zero_10y_pct}
       unit: pct
   trajectory:

@@ -223,11 +223,15 @@ def test_load_cases_duplicate_id_raises(tmp_path):
 def test_committed_cases_all_load_and_split_by_tag():
     # Ticket T9 authored the original 10 lookup/pricing cases; Ticket T10b
     # added the full ~30-case portfolio of BLUEPRINT.md §6.2's remaining
-    # categories (scenario/risk/rv/robustness/adversarial). Counts below
-    # match the committed portfolio as of T10b, not the §6.2 target exactly
-    # (e.g. scenario has 8, matching the ticket's own breakdown).
+    # categories (scenario/risk/rv/robustness/adversarial). Ticket T21 added
+    # 5 holdout cases (BLUEPRINT.md §10) -- a separate tag, deliberately not
+    # folded into any existing category (see evals/README.md's "Holdout set"
+    # section: these 5 are measured once and never re-tuned, so this test's
+    # own count must not become a place that quietly gets "corrected" if a
+    # holdout case's spec is ever adjusted after seeing its result -- that
+    # would itself violate the rule).
     cases = load_cases(CASES_DIR)
-    assert len(cases) == 36
+    assert len(cases) == 41
 
     by_tag = {
         "lookup": 5,
@@ -237,6 +241,7 @@ def test_committed_cases_all_load_and_split_by_tag():
         "rv": 5,
         "robustness": 5,
         "adversarial": 3,
+        "holdout": 5,
     }
     for tag, expected_count in by_tag.items():
         matching = [c for c in cases if tag in c.tags]

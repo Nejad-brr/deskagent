@@ -8,14 +8,32 @@ note against a rubric is easy"): the cheapest model is the deliberate
 choice, not a placeholder.
 
 Grading is a single turn -- system prompt + one user message -> one text
-response, no tool use -- unlike the agent loop under test. BLUEPRINT.md
-§3.4 point 4 asks for the Message Batches API on eval runs; a single-turn
-call is exactly the request shape that API supports natively (contrast with
-`evals/run.py::execute_case_batch`'s docstring, which explains why the
-*agent* loop -- multi-turn, tool_use round-trips -- can't use the same
-mechanism). `RubricBatchClient` submits every qualitative-graded case in one
-run as ONE Message Batch, so a run with several rubric cases pays for one
-batch submission/poll cycle, not one per case.
+response, no tool use -- unlike the agent loop under test.
+
+Transport (Ticket T23, see ADR-006): `RubricBatchClient` supports two ways to
+make that single-turn call, `transport="standard"` (default) or
+`transport="batch"`:
+
+- **`"standard"`** (default): one ordinary `messages.create` call per case,
+  same as `deskagent ask`'s underlying request shape, just without tool use.
+  This is what ships by default because a grader that can take an unbounded
+  amount of time to return a result is not fit for an interactive `eval`
+  run -- see ADR-006 for the empirical latency measurement (7.5+ hours for
+  a single trivial Batches API request) that made this the default rather
+  than a `--rubric-transport batch` opt-in.
+- **`"batch"`**: submits every qualitative-graded case in one run as ONE
+  Message Batch (BLUEPRINT.md §3.4 point 4's original ask, Ticket T10b).
+  Kept as an explicit, non-default option for a use case where the Batches
+  API's ~50% cost discount matters more than latency (e.g. a nightly/CI run
+  with no human waiting on the result) -- contrast with
+  `evals/run.py::execute_case_batch`'s docstring, which explains why the
+  *agent* loop itself (multi-turn, tool_use round-trips) can never use this
+  API regardless of transport choice.
+
+Both transports share the same request content, the same `parse_score`, and
+the same `GraderResult`/error contract (Ticket T22: a transport failure is
+`score=None` + `error=...`, never a silent `0`) -- only how the single-turn
+call is made differs.
 """
 
 from __future__ import annotations
@@ -23,7 +41,9 @@ from __future__ import annotations
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import Literal
 
 import anthropic
 
@@ -32,6 +52,37 @@ from evals.graders.base import GraderResult
 from evals.schema import EvalCase
 
 RUBRIC_GRADER_MODEL = "claude-haiku-4-5-20251001"
+
+RubricTransport = Literal["standard", "batch"]
+
+#: Ticket T23 / ADR-006: standard (synchronous) is the default transport --
+#: see this module's docstring and ADR-006 for why the Message Batches API
+#: (no latency SLA; empirically confirmed to take 7.5+ hours for a single
+#: trivial request while diagnosing Ticket T22) cannot be the default for a
+#: grader an interactive eval run waits on.
+DEFAULT_RUBRIC_TRANSPORT: RubricTransport = "standard"
+
+#: Ticket T23: bounds how many concurrent `messages.create` calls
+#: `transport="standard"` makes at once -- same rationale as
+#: `evals/run.py`'s `DEFAULT_BATCH_WORKERS` (stay within Anthropic's rate
+#: limits; a handful of qualitative cases per run rarely needs more).
+DEFAULT_RUBRIC_WORKERS = 4
+
+#: Ticket T22: the Message Batches API is asynchronous by design and gives no
+#: latency SLA -- Anthropic's own docs describe processing as "typically
+#: complete within an hour" but explicitly not bounded (confirmed
+#: empirically while diagnosing this ticket: a one-request batch took 7.5+
+#: hours end to end, and a run's 6-request batch didn't finish in 1800s).
+#: A short client-side poll timeout is therefore not a safety margin, it's
+#: a design error for `transport="batch"` -- it WILL be exceeded under
+#: ordinary queueing, not just as a rare edge case (every case in that
+#: run's batch was previously scored `0` for hitting exactly this, the bug
+#: Ticket T22 fixes). Only relevant to `transport="batch"`; `"standard"`
+#: (the default) doesn't poll at all. Default generously; a real hang is
+#: still caught by `error=...`, never silently, so there is no safety
+#: reason to keep this short.
+DEFAULT_BATCH_POLL_INTERVAL_S = 5.0
+DEFAULT_BATCH_TIMEOUT_S = 3600.0
 
 #: Versioned grading prompt (Ticket T10b, v1). Not a user-facing agent
 #: prompt (prompts/system_vN.md's immutability rule, CLAUDE.md rule 2,
@@ -75,13 +126,17 @@ class RubricRequest:
     note: DeskNote
 
 
-def parse_score(text: str) -> tuple[int, str]:
+def parse_score(text: str) -> tuple[int | None, str]:
     """Extract (score, rationale) from the grader model's response text. Never raises.
 
     Defensive the same way core/loop.py's DeskNote JSON extraction is:
-    strips a markdown fence if present, and falls back to score=0 with the
-    raw text as the rationale if nothing parses -- an ungradeable grader
-    response should read as a grading failure (score 0), not crash the run.
+    strips a markdown fence if present. An ungradeable grader response --
+    unparseable JSON, or a score outside {0, 1, 2} -- returns `score=None`
+    with the raw text (or the offending value) as the rationale: a grading
+    *failure* must read as an explicit error, never as a passing or failing
+    score (score=0 would be indistinguishable from a real "fails the
+    rubric" verdict, the exact false signal this project's graders exist to
+    rule out).
     """
     stripped = text.strip()
     fence_match = re.search(r"```(?:json)?\s*(.*?)```", stripped, re.IGNORECASE | re.DOTALL)
@@ -91,19 +146,26 @@ def parse_score(text: str) -> tuple[int, str]:
         score = int(data["score"])
         rationale = str(data.get("rationale", ""))
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
-        return 0, f"could not parse grader response: {stripped[:200]!r}"
+        return None, f"could not parse grader response: {stripped[:200]!r}"
     if score not in (0, 1, 2):
-        return 0, f"grader returned out-of-range score {score!r}: {rationale}"
+        return None, f"grader returned out-of-range score {score!r}: {rationale}"
     return score, rationale
 
 
-def build_grader_result(score: int, rationale: str, min_score: int) -> GraderResult:
+def build_grader_result(score: int | None, rationale: str, min_score: int) -> GraderResult:
     """Pure (score, rationale, min_score) -> GraderResult, no API involved.
 
     Split out from the batch-submission flow below so the scoring logic
     itself is directly unit-testable (CLAUDE.md rule 3: no API calls in
     tests) independent of how (score, rationale) was obtained.
+
+    `score=None` (grader failed -- unparseable response, non-"succeeded"
+    batch entry, or a batch that never finished) returns a `GraderResult`
+    with `error=rationale` and `passed=None, score=None` -- never a
+    passing/failing 0-2 score. Callers must not coerce this into 0.
     """
+    if score is None:
+        return GraderResult(name="qualitative", details=[rationale], error=rationale)
     return GraderResult(
         name="qualitative",
         passed=score >= min_score,
@@ -113,18 +175,24 @@ def build_grader_result(score: int, rationale: str, min_score: int) -> GraderRes
 
 
 class RubricBatchClient:
-    """Thin wrapper around the Anthropic Message Batches API for rubric grading.
+    """Anthropic client wrapper for rubric grading -- standard API by default, batch as an option.
 
     Distinct from `core/llm.py`'s `LLMClient`: that one drives the
-    multi-turn agent loop (tool_use round-trips), a shape the Message
-    Batches API cannot express (see `evals/run.py::execute_case_batch`'s
-    docstring). Rubric grading is a single turn, exactly what the Batches
-    API is for, so this client uses it directly instead of the worker-pool
-    workaround the agent loop needs.
+    multi-turn agent loop (tool_use round-trips). Rubric grading is always
+    a single turn regardless of transport (see module docstring).
 
     When to use: one instance per eval run that has at least one
     qualitative-graded case, normally constructed by `evals/run.py`'s
     `main()`. When NOT to use: don't use this for the agent loop itself.
+
+    `transport` (Ticket T23, `RubricTransport`, default
+    `DEFAULT_RUBRIC_TRANSPORT`, i.e. `"standard"`) picks the call shape;
+    `workers` (`transport="standard"` only) bounds concurrent
+    `messages.create` calls; `poll_interval_s`/`timeout_s`
+    (`transport="batch"` only) default to `DEFAULT_BATCH_POLL_INTERVAL_S`/
+    `DEFAULT_BATCH_TIMEOUT_S`. All are per-instance defaults, overridable
+    per call in `score_batch` -- e.g. `evals/run.py`'s `--rubric-transport`/
+    `--rubric-timeout-s` thread CLI overrides down to this constructor.
 
     Example:
         client = RubricBatchClient()
@@ -137,30 +205,88 @@ class RubricBatchClient:
         model: str = RUBRIC_GRADER_MODEL,
         api_key: str | None = None,
         client: anthropic.Anthropic | None = None,
+        *,
+        transport: RubricTransport = DEFAULT_RUBRIC_TRANSPORT,
+        workers: int = DEFAULT_RUBRIC_WORKERS,
+        poll_interval_s: float = DEFAULT_BATCH_POLL_INTERVAL_S,
+        timeout_s: float = DEFAULT_BATCH_TIMEOUT_S,
     ) -> None:
         self.model = model
         self._client = client if client is not None else anthropic.Anthropic(api_key=api_key)
+        self.transport = transport
+        self.workers = workers
+        self.poll_interval_s = poll_interval_s
+        self.timeout_s = timeout_s
 
     def score_batch(
         self,
         requests: list[RubricRequest],
         *,
-        poll_interval_s: float = 5.0,
-        timeout_s: float = 900.0,
-    ) -> dict[str, tuple[int, str]]:
-        """Submit every request as one Message Batch, poll to completion, parse each result.
+        transport: RubricTransport | None = None,
+        poll_interval_s: float | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, tuple[int | None, str]]:
+        """Score every request via this client's `transport`, parse each result.
 
-        Returns `{case_id: (score, rationale)}`. A request whose batch
-        result errored, was canceled, or expired -- or a batch that never
-        reaches `processing_status="ended"` within `timeout_s` -- is
-        reported as `score=0` with the failure reason as its rationale
-        (same "a grading failure reads as a 0, not a crash" policy as
-        `parse_score`), so one bad request never loses every other case's
-        grade from the same batch submission.
+        `transport`/`poll_interval_s`/`timeout_s` default to the values this
+        client was constructed with (see `__init__`); passing any of them
+        here overrides just this call.
+
+        Returns `{case_id: (score, rationale)}`. Any transport failure --
+        an individual request erroring, or (batch transport only) the
+        submission never reaching `processing_status="ended"` within
+        `timeout_s` -- gets `score=None` with the failure reason as its
+        rationale (Ticket T22). This is a *grader failure*, not a grade: it
+        must never collapse to `score=0`, which a caller (or a scorecard
+        reader) cannot tell apart from a genuine "fails the rubric" verdict.
+        One bad/failed request never loses any other case's grade -- each
+        `case_id` gets its own independent (score, rationale).
         """
         if not requests:
             return {}
+        transport = self.transport if transport is None else transport
+        if transport == "batch":
+            poll_interval_s = self.poll_interval_s if poll_interval_s is None else poll_interval_s
+            timeout_s = self.timeout_s if timeout_s is None else timeout_s
+            return self._score_via_batch(requests, poll_interval_s, timeout_s)
+        return self._score_via_standard(requests)
 
+    def _score_via_standard(
+        self, requests: list[RubricRequest]
+    ) -> dict[str, tuple[int | None, str]]:
+        """`transport="standard"`: one `messages.create` call per request, concurrently.
+
+        Each call is independent and caught individually -- a single case's
+        API error (rate limit, network blip, etc.) becomes that case's
+        `(None, "grader error: ...")` and never prevents the rest of the
+        batch from scoring. `ThreadPoolExecutor` is safe here for the same
+        reason `evals/run.py::execute_case_batch` uses it for the agent
+        loop's own Anthropic calls: the underlying `httpx` client is
+        thread-safe.
+        """
+        results: dict[str, tuple[int | None, str]] = {}
+        with ThreadPoolExecutor(max_workers=self.workers) as pool:
+            for case_id, result in pool.map(self._score_one_standard, requests):
+                results[case_id] = result
+        return results
+
+    def _score_one_standard(self, req: RubricRequest) -> tuple[str, tuple[int | None, str]]:
+        try:
+            message = self._client.messages.create(
+                model=self.model,
+                max_tokens=300,
+                system=_SYSTEM_PROMPT,
+                messages=[{"role": "user", "content": _build_user_prompt(req.case, req.note)}],
+            )
+        except Exception as exc:
+            return req.case.id, (None, f"grader error: standard API call failed: {exc!r}")
+        text = "".join(block.text for block in message.content if block.type == "text")
+        return req.case.id, parse_score(text)
+
+    def _score_via_batch(
+        self, requests: list[RubricRequest], poll_interval_s: float, timeout_s: float
+    ) -> dict[str, tuple[int | None, str]]:
+        """`transport="batch"`: submit every request as ONE Message Batch, poll, parse."""
         batch_requests = [
             {
                 "custom_id": req.case.id,
@@ -179,13 +305,19 @@ class RubricBatchClient:
         batch = self._poll_until_done(batch.id, poll_interval_s, timeout_s)
 
         if batch.processing_status != "ended":
-            reason = f"batch did not complete in time: status={batch.processing_status!r}"
-            return {req.case.id: (0, reason) for req in requests}
+            reason = (
+                f"grader error: batch did not complete within {timeout_s:.0f}s "
+                f"(status={batch.processing_status!r})"
+            )
+            return {req.case.id: (None, reason) for req in requests}
 
-        results: dict[str, tuple[int, str]] = {}
+        results: dict[str, tuple[int | None, str]] = {}
         for entry in self._client.messages.batches.results(batch.id):
             if entry.result.type != "succeeded":
-                results[entry.custom_id] = (0, f"batch request {entry.result.type}: no score")
+                results[entry.custom_id] = (
+                    None,
+                    f"grader error: batch request {entry.result.type}, no score",
+                )
                 continue
             text = "".join(
                 block.text for block in entry.result.message.content if block.type == "text"
@@ -205,7 +337,7 @@ class RubricBatchClient:
 def grade_rubric_batch(
     requests: list[RubricRequest], *, client: RubricBatchClient
 ) -> dict[str, GraderResult]:
-    """Grade every entry in `requests` via one Message Batch submission.
+    """Grade every entry in `requests` via `client.score_batch` (standard or batch transport).
 
     Returns `{case_id: GraderResult}` (name="qualitative") for
     `evals/run.py`'s `run_cases` to merge into each case's

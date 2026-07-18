@@ -147,3 +147,39 @@ Implementation (`evals/graders/provenance.py`):
   `test_grade_provenance_non_regression_real_key_numbers_match_their_own_trace` and
   `test_grade_provenance_assumption_sourced_claim_not_treated_as_fabricated` confirm it
   does not regress a legitimate tool-sourced or assumption-sourced claim.
+
+## Addendum (Ticket T18): both Limitations #2 categories closed
+
+A post-run audit (`evals/DIAGNOSIS_20260713.md`) found the two false-positive families
+documented above under Limitations #2 firing at scale on a fresh live run (13+ flagged
+values across 5 cases for category 2, 4 for category 1). Both are now fixed, not just
+flagged as follow-up candidates:
+
+- **Category 1 (derived `key_numbers`)**: `find_fabricated_claims` now applies D1.1's
+  derived-delta carve-out to `key_numbers` entries themselves, not just prose. A claim is
+  no longer `fabricated` if its value is the difference of exactly two *other*
+  `key_numbers` entries that are themselves directly traceable to the trace (or
+  assumption-sourced) -- see `_directly_traceable_key_numbers` in `provenance.py`. The two
+  operands must themselves be real, so this cannot chain two fabricated claims into
+  covering for each other (option considered and rejected: allowing any two `key_numbers`
+  regardless of their own traceability, which would reopen exactly the composition the
+  original D1.1-alone gap exploited).
+- **Category 2 (`_MAX_LIST_ITEMS` truncation)**: rejected the "raise `_MAX_LIST_ITEMS`" and
+  "exclude `get_zero_rates` from D1.2" options this ADR originally floated -- both are
+  point fixes for one tool and would recur for the next tool with a long list output.
+  Instead, `Tracer.tool_call` now persists a second field, `result_full`
+  (`result.model_dump(mode="json")`, no `_summarize` cap), alongside the existing
+  `result_summary`. `result_summary` is unchanged and remains what the Streamlit viewer and
+  a human reading the trace by eye should use (CLAUDE.md rule 7 still applies there -- the
+  concern was context-token cost and readability, and `result_full` is read by nothing
+  except `load_trace_tool_call_numbers`). `load_trace_tool_call_numbers` prefers
+  `result_full` and falls back to `result_summary` only for a trace written before this
+  ticket (no `result_full` key present), so regrading an old trace behaves exactly as it
+  did before -- old traces cannot retroactively recover data `_summarize` already discarded
+  at write time; only a fresh run captures the fix.
+
+New tests: `tests/test_tracer.py` confirms `result_full` is not list-capped while
+`result_summary` still is; `tests/test_graders.py` adds a dedicated case for each carve-out
+(a claim citing the 9th element of a 12-item tool list; a claim that is the delta of two
+traceable claims) plus confirms the original attack-A/attack-C tests still fail as designed
+(both operands fabricated -> the delta itself is still fabricated, no chaining).

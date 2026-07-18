@@ -2,11 +2,21 @@ id: pricing_cms_forward_5y30y
 tags: [pricing]
 query: "Show me the CMS-adjusted 30-year rate at 5-year expiry side by side with the raw 30-year swap forward -- how much convexity is baked in?"
 ground_truth:
+  # Ticket T20 full label_match sweep: bare "cms" matched the CMS rate AND
+  # both convexity-adjustment claims ("CMS 30Y convexity adjustment --
+  # static/Hagan"), all sharing the substring "cms" -- confirmed ambiguous
+  # on 1/3 traces (the other two only registered one cms-labeled claim in a
+  # way that happened not to collide, e.g. the convexity claims dropped the
+  # "CMS" prefix -- the collision is real, not trace-specific). Tightened to
+  # require "rate" and exclude "convexity"/"adjustment"; `^`-anchored since
+  # it mixes positive and negative lookaheads (Ticket T18's bug). The
+  # "forward" check had no observed collision but is hardened the same way
+  # as the sibling lookup_forward_swap_* cases for consistency.
   numeric:
-    - label_match: "cms"
+    - label_match: "^(?=.*cms)(?=.*\\brate\\b)(?!.*\\b(convexity|adjustment)\\b)"
       expected: {source: fixture, key: cms_forward_5y30y_cms_rate_pct}
       unit: pct
-    - label_match: "forward"
+    - label_match: "(?=.*forward)(?=.*\\brate\\b)"
       expected: {source: fixture, key: cms_forward_5y30y_swap_forward_pct}
       unit: pct
   trajectory:

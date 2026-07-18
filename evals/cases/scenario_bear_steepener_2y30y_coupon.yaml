@@ -5,11 +5,17 @@ id: scenario_bear_steepener_2y30y_coupon
 tags: [scenario, core]
 query: "Reprice the 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75) under a scenario where the 2Y point falls 25bp and the 30Y point rises 25bp on both curves. Give me the base coupon and the scenario coupon, and say whether it's higher or lower."
 ground_truth:
+  # Ticket T20 full sweep: hardened for consistency with its bull-flattener
+  # sibling case's collisions ("Coupon change ..." delta, "Parallel DV01 ...
+  # (base, ...)" -- see that case's comment). Kept the ORDER-PRESERVING
+  # qualifier-before-"coupon" match (an order-agnostic lookahead version of
+  # this fix newly matched a DV01 claim in the sibling case and had to be
+  # reverted -- see that case's comment for the full story).
   numeric:
-    - label_match: "base.*coupon"
+    - label_match: "^(?!.*\\bchange\\b).*\\bbase\\b.*\\bcoupon\\b"
       expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
       unit: pct
-    - label_match: "scenario.*coupon"
+    - label_match: "^(?!.*\\bchange\\b).*\\bscenario\\b.*\\bcoupon\\b"
       expected: {source: fixture, key: scn_bear_steepener_2y30y_coupon_pct}
       unit: pct
   trajectory:

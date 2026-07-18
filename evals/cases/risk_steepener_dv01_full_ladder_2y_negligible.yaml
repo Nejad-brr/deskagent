@@ -1,13 +1,24 @@
+# Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): bare "2y"/"30y" also
+# matched "CMS 2Y forward (5Y expiry)" / "CMS 30Y forward (5Y expiry)" --
+# same tenor substring, wrong metric entirely (pct, not eur). Tightened to
+# require "dv01" so only key-rate DV01 claims are considered. The 2Y check
+# is deliberately left curve-agnostic (unlike the 30Y check below): the
+# claim under test is that 2Y is negligible on EITHER curve, and if the
+# model registers both ESTR-2Y and Euribor6M-2Y pillars they're expected to
+# agree (both near zero) -- T15's ambiguity check passes multiple agreeing
+# matches, it only fails disagreeing ones. The 30Y check DOES need a curve
+# qualifier: the dominant (Euribor 6M) and non-dominant (ESTR) 30Y pillars
+# are both real but very different numbers, so only one can be "the" answer.
 id: risk_steepener_dv01_full_ladder_2y_negligible
 tags: [risk]
 query: "For the same 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), pull the full pillar ladder and confirm: is the 2Y pillar's DV01 negligible next to the 7Y and 30Y pillars?"
 ground_truth:
   numeric:
-    - label_match: "2y"
+    - label_match: "(?=.*dv01)(?=.*\\b2y\\b)"
       expected: {source: fixture, key: steepener_krd_2y_eur}
       unit: eur
       tolerance_abs: 50.0
-    - label_match: "30y"
+    - label_match: "(?=.*dv01)(?=.*euribor)(?=.*\\b30y\\b)"
       expected: {source: fixture, key: steepener_krd_30y_eur}
       unit: eur
       tolerance_abs: 100.0

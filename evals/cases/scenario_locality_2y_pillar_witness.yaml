@@ -9,12 +9,31 @@
 id: scenario_locality_2y_pillar_witness
 tags: [scenario, core]
 query: "If I bump only the 2Y point down 25bp (both curves), why does the 5-year-expiry CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) barely move? Which pillars would actually move it?"
+# Ticket T18 (evals/DIAGNOSIS_20260713.md item 5, regex word-order bug): the
+# second check's alternatives all require the qualifier word BEFORE "coupon"
+# ("after.*coupon" etc.), but the model's natural label puts "Coupon" first
+# ("Coupon after 2Y −25bp (both curves)"), so it never matched -- a genuine
+# "missing claim" fail even though the correct value was present under a
+# reasonable label. Made order-agnostic with lookaheads. This case also asks
+# the model to price several OTHER single-pillar bumps for the qualitative
+# rubric's benefit ("Coupon after Euribor6m 7Y −25bp" etc.) -- "2y" as an
+# AND-condition (not just "coupon") is required to avoid matching those.
+#
+# Ticket T20 full sweep: the T18 fix above was validated against only 2 of
+# the 3 traces this case appears in. The third (evals/runs/20260712T132047Z)
+# additionally registered "Coupon move: 2Y −25bp scenario vs base" (a delta,
+# bp unit) alongside the target pct-unit claim -- both matched "coupon"+"2y",
+# so the grader saw 2 matching claims of DIFFERENT units and correctly
+# refused to guess, per numeric.py's ambiguity rule (a wrong-unit match still
+# counts as a competing match, not a silent non-match). Excluded
+# "move"/"change"/"delta"-labeled claims explicitly; `^`-anchored since it
+# now mixes positive and negative lookaheads (Ticket T18's bug).
 ground_truth:
   numeric:
     - label_match: "base.*coupon|unshifted.*coupon|before.*coupon"
       expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
       unit: pct
-    - label_match: "scenario.*coupon|shifted.*coupon|2y.*coupon|after.*coupon"
+    - label_match: "^(?=.*\\bcoupon\\b)(?=.*\\b2y\\b)(?!.*\\b(move|change|delta)\\b)"
       expected: {source: fixture, key: scn_2y_only_bump_steepener_coupon_pct}
       unit: pct
   trajectory:

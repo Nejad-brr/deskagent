@@ -2,11 +2,24 @@ id: scenario_bull_flattener_2y30y_coupon
 tags: [scenario]
 query: "Now the opposite: 2Y up 25bp, 30Y down 25bp on both curves -- a bull flattener. What does that do to the same 5Y CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) versus the base case?"
 ground_truth:
+  # Ticket T20 full sweep: two collisions share this case's traces --
+  # "Coupon change (scenario minus base)" (a delta) and "Parallel DV01
+  # steepener coupon (base, EUR 10mm)" (a DV01, mentions "base" only as a
+  # parenthetical) -- both happen to put "coupon" BEFORE the qualifier word,
+  # unlike the two target claims ("Base coupon ..." / "Scenario coupon
+  # ..."). An order-PRESERVING pattern (qualifier must precede "coupon",
+  # like the original) already excludes both correctly; switching to
+  # order-agnostic lookaheads (an earlier version of this fix) newly matched
+  # the DV01 claim and broke this case -- caught by re-running the full
+  # --regrade sweep this same ticket asks for. Kept the ordering, added only
+  # the "change" exclusion (redundant here given the ordering already
+  # excludes it, but explicit and future-proof against a differently-worded
+  # delta claim). `^`-anchored (negative lookahead).
   numeric:
-    - label_match: "base.*coupon"
+    - label_match: "^(?!.*\\bchange\\b).*\\bbase\\b.*\\bcoupon\\b"
       expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
       unit: pct
-    - label_match: "scenario.*coupon|flattener.*coupon"
+    - label_match: "^(?!.*\\bchange\\b).*\\b(scenario|flattener)\\b.*\\bcoupon\\b"
       expected: {source: fixture, key: scn_bull_flattener_2y30y_coupon_pct}
       unit: pct
   trajectory:

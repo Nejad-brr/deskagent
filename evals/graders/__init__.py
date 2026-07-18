@@ -12,13 +12,23 @@ from evals.graders.provenance import (
     load_trace_tool_call_numbers,
 )
 from evals.graders.refusal import grade_refusal
-from evals.graders.rubric import RubricBatchClient, RubricRequest, grade_rubric_batch
+from evals.graders.rubric import (
+    DEFAULT_BATCH_TIMEOUT_S,
+    DEFAULT_RUBRIC_TRANSPORT,
+    RubricBatchClient,
+    RubricRequest,
+    RubricTransport,
+    grade_rubric_batch,
+)
 from evals.graders.trajectory import grade_trajectory
 
 __all__ = [
+    "DEFAULT_BATCH_TIMEOUT_S",
+    "DEFAULT_RUBRIC_TRANSPORT",
     "GraderResult",
     "RubricBatchClient",
     "RubricRequest",
+    "RubricTransport",
     "classify_numbers",
     "find_fabricated_claims",
     "format_debug_dump",

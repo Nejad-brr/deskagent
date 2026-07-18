@@ -95,9 +95,6 @@ The full 30-pillar key-rate run (both EST...
 - fabricated_claim: 'ESTR 7Y pillar DV01' value=-26.56 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
 - fabricated_claim: 'ESTR 25Y pillar DV01' value=-23.17 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
 - fabricated_claim: 'ESTR 30Y pillar DV01' value=33.4 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
-- fabricated_claim: 'ESTR 5Y pillar DV01' value=-1.9 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
-- fabricated_claim: 'ESTR 3Y pillar DV01' value=2.62 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
-- fabricated_claim: 'ESTR 4Y pillar DV01' value=3.49 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
 - fabricated_claim: 'Euribor6M 5Y pillar DV01' value=4072.01 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
 - fabricated_claim: 'Euribor6M 7Y pillar DV01' value=-6154.52 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl
 - fabricated_claim: 'Euribor6M 25Y pillar DV01' value=-1400.87 unit=eur source_tool_call='call_2' matches no tool_call result in evals/runs/20260712T132047Z/risk_steepener_dv01_full_ladder_2y_negligible.jsonl

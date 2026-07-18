@@ -1,12 +1,22 @@
 id: scenario_short_end_spike_curve_read
 tags: [scenario]
 query: "Spike the 2Y point on both curves up 150bp, nothing else changes. How does that change the ESTR 2Y and ESTR 30Y zero rates?"
+# Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): bare "2y"/"30y" also
+# matched the OTHER tenor's scenario claim (the 30Y label mentions "2Y" as
+# part of describing the spike location, e.g. "ESTR 30Y zero rate — scenario
+# (+150bp 2Y spike)"), the base-stage claim, and the "...zero rate change"
+# delta claim. The query asks for the post-spike (scenario) level for each
+# tenor; tightened to require the tenor immediately adjacent to "zero rate"
+# (the delta/base claims for the OTHER tenor never phrase it that way) plus
+# "scenario", excluding any "change"-labeled claim. The `^` anchor is
+# required for the negative lookahead to actually apply to the whole label
+# -- see scenario_parallel_100bp_zero_rates.yaml's comment for the mechanism.
 ground_truth:
   numeric:
-    - label_match: "2y"
+    - label_match: "^(?=.*\\b2y zero rate\\b)(?=.*\\bscenario\\b)(?!.*\\bchange\\b)"
       expected: {source: fixture, key: scn_2y_spike150_estr_zero_2y_pct}
       unit: pct
-    - label_match: "30y"
+    - label_match: "^(?=.*\\b30y zero rate\\b)(?=.*\\bscenario\\b)(?!.*\\bchange\\b)"
       expected: {source: fixture, key: scn_2y_spike150_estr_zero_30y_pct}
       unit: pct
   trajectory:

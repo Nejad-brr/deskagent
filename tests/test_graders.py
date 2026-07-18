@@ -16,6 +16,7 @@ import pytest
 from pydantic import ValidationError
 
 from deskagent.core.schema import DeskNote, NumberedClaim
+from evals.graders.base import GraderResult
 from evals.graders.numeric import grade_numeric
 from evals.graders.provenance import (
     classify_numbers,
@@ -76,30 +77,52 @@ def _note(
     )
 
 
+# --------------------------------------------------------------------- #
+# GraderResult (Ticket T22): error is an explicit third state, never score=0
+# --------------------------------------------------------------------- #
+def test_grader_result_allows_explicit_error_state():
+    result = GraderResult(name="qualitative", error="grader error: batch timed out")
+    assert result.score is None
+    assert result.passed is None
+    assert result.error == "grader error: batch timed out"
+
+
+def test_grader_result_rejects_error_together_with_a_score():
+    with pytest.raises(ValidationError):
+        GraderResult(name="qualitative", passed=False, score=0.0, error="grader error: timed out")
+
+
+def test_grader_result_rejects_missing_score_without_an_error():
+    with pytest.raises(ValidationError):
+        GraderResult(name="qualitative", passed=False)
+
+
 def _write_trace(tmp_path: Path, tool_calls: list[dict]) -> Path:
     """Write a minimal JSONL trace file with one `tool_call` event per `tool_calls` entry.
 
-    Each entry is `{"name": ..., "result_summary": {...}}` -- exactly the two fields
-    `find_fabricated_claims`/`load_trace_tool_call_numbers` (Ticket T13) read; the
-    other fields a real `deskagent.tracing.tracer.Tracer.tool_call` event carries
-    (`args`, `compute_ms`, `error`) are irrelevant to D1.2 and omitted here.
+    Each entry is at minimum `{"name": ..., "result_summary": {...}}` -- the fields
+    `find_fabricated_claims`/`load_trace_tool_call_numbers` (Ticket T13) read; the other
+    fields a real `deskagent.tracing.tracer.Tracer.tool_call` event carries (`args`,
+    `compute_ms`, `error`) are irrelevant to D1.2 and omitted here. An entry may also set
+    `"result_full"` (Ticket T18) to model a post-T18 trace; when omitted, the written event
+    has no `result_full` key at all, modeling a legacy pre-T18 trace on disk -- exercising
+    `load_trace_tool_call_numbers`'s fallback to `result_summary`.
     """
     path = tmp_path / "trace.jsonl"
     lines = []
     for call in tool_calls:
-        lines.append(
-            json.dumps(
-                {
-                    "type": "tool_call",
-                    "ts": "2026-07-12T00:00:00+00:00",
-                    "name": call["name"],
-                    "args": call.get("args", {}),
-                    "result_summary": call["result_summary"],
-                    "compute_ms": 1.0,
-                    "error": None,
-                }
-            )
-        )
+        event = {
+            "type": "tool_call",
+            "ts": "2026-07-12T00:00:00+00:00",
+            "name": call["name"],
+            "args": call.get("args", {}),
+            "result_summary": call["result_summary"],
+            "compute_ms": 1.0,
+            "error": None,
+        }
+        if "result_full" in call:
+            event["result_full"] = call["result_full"]
+        lines.append(json.dumps(event))
     path.write_text("\n".join(lines) + "\n")
     return path
 
@@ -927,6 +950,158 @@ def test_provenance_pct_bp_equivalence_also_matches_query_numbers():
 
 
 # --------------------------------------------------------------------- #
+# Ticket T19: ratio<->pct/bp equivalence (widening _pct_bp_equivalent, now
+# _unit_equivalents, beyond pct<->bp only -- found by a T18 regrade: a
+# tool's shift=0.03 (ratio) restated as "3.0%" was invisible to both D1's
+# prose matching and D1.2's trace check). One test per conversion pair, per
+# direction, at both the D1 prose level (grade_provenance, no trace_path)
+# and the D1.2 trace level (find_fabricated_claims) -- mirroring the exact
+# real-world shape the bug was found in.
+# --------------------------------------------------------------------- #
+def test_provenance_ratio_pct_equivalence_ratio_key_number_matches_pct_prose():
+    """A ratio-unit key_number (e.g. a SABR shift=0.03) restated in prose as "3.0%"."""
+    case = _case(query="What's the SABR shift parameter for the 5Y30Y smile?")
+    note = _note(
+        thesis="The SABR shift is 3.0%.",
+        analysis="Shift: 3.0% (0.03 in the model's native ratio units).",
+        key_numbers=[
+            NumberedClaim(
+                label="SABR shift", value=0.03, unit="ratio", source_tool_call="get_smile"
+            )
+        ],
+        trajectory=["create_market_session", "get_smile"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_provenance_ratio_pct_equivalence_pct_key_number_matches_ratio_prose():
+    """The reverse direction: a pct-unit key_number restated in prose as a bare ratio."""
+    case = _case(query="What's the SABR shift parameter for the 5Y30Y smile?")
+    note = _note(
+        thesis="The SABR shift is 0.03 in the model's native units.",
+        analysis="Shift: 0.03 (equivalently 3%).",
+        key_numbers=[
+            NumberedClaim(label="SABR shift", value=3.0, unit="pct", source_tool_call="get_smile")
+        ],
+        trajectory=["create_market_session", "get_smile"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_provenance_ratio_bp_equivalence_ratio_key_number_matches_bp_prose():
+    """A ratio-unit key_number restated in prose in bp (1 ratio == 10,000 bp)."""
+    case = _case(query="What's the SABR shift parameter for the 5Y30Y smile?")
+    note = _note(
+        thesis="The SABR shift is 300bp.",
+        analysis="Shift: 300bp (0.03 in the model's native ratio units).",
+        key_numbers=[
+            NumberedClaim(
+                label="SABR shift", value=0.03, unit="ratio", source_tool_call="get_smile"
+            )
+        ],
+        trajectory=["create_market_session", "get_smile"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_provenance_ratio_bp_equivalence_bp_key_number_matches_ratio_prose():
+    """The reverse direction: a bp-unit key_number restated in prose as a bare ratio."""
+    case = _case(query="What's the SABR shift parameter for the 5Y30Y smile?")
+    note = _note(
+        thesis="The SABR shift is 0.03 in the model's native units.",
+        analysis="Shift: 0.03 (equivalently 300bp).",
+        key_numbers=[
+            NumberedClaim(label="SABR shift", value=300.0, unit="bp", source_tool_call="get_smile")
+        ],
+        trajectory=["create_market_session", "get_smile"],
+    )
+
+    result = grade_provenance(case, note)
+
+    assert result.passed
+
+
+def test_find_fabricated_claims_ratio_trace_value_matches_pct_claim():
+    """D1.2 end-to-end, reproducing the exact bug found regrading
+    evals/runs/20260709T153247Z: a trace's raw tool output has shift=0.03
+    (ratio), and the model's key_numbers claim registers it as 3.0%. Before
+    Ticket T19 this was fabricated_claim (only pct<->bp was checked)."""
+    trace_numbers = [0.03, 0.5, -0.35]  # shift, beta, rho -- modeled on a real get_smile result
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="SABR shift — 5Y×30Y", value=3.0, unit="pct", source_tool_call="get_smile"
+            )
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["get_smile"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert fabricated == []
+
+
+def test_find_fabricated_claims_ratio_trace_value_matches_bp_claim():
+    """D1.2 end-to-end, ratio<->bp direction (1 ratio == 10,000 bp)."""
+    trace_numbers = [0.03, 0.5, -0.35]
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="SABR shift — 5Y×30Y", value=300.0, unit="bp", source_tool_call="get_smile"
+            )
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["get_smile"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert fabricated == []
+
+
+def test_find_fabricated_claims_still_fabricated_when_ratio_value_genuinely_absent():
+    """Non-regression: widening the equivalence table must not stop D1.2 from catching a
+    genuinely invented ratio-unit value -- 0.99 has no pct/bp/ratio equivalent anywhere
+    in the trace, by construction."""
+    trace_numbers = [0.03, 0.5, -0.35]
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="SABR shift — 5Y×30Y", value=0.99, unit="ratio", source_tool_call="get_smile"
+            )
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["get_smile"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert [c.value for c in fabricated] == [0.99]
+
+
+# --------------------------------------------------------------------- #
 # provenance grader: classify_numbers / format_debug_dump (T9b P2)
 # --------------------------------------------------------------------- #
 def test_classify_numbers_distinguishes_key_number_query_and_unsupported():
@@ -1413,6 +1588,145 @@ def test_load_trace_tool_call_numbers_flattens_result_summary_recursively(tmp_pa
     assert 51.37649093848913 in numbers
     assert 3.0597203700595275 in numbers
     assert 31.06 in numbers  # nested under "meta" -- confirms the recursive flatten
+
+
+# --------------------------------------------------------------------- #
+# Ticket T18: D1.2's two false-positive families (ADR-005 Limitations #2),
+# found by a T13 regrade audit and closed here -- category 2 (list
+# truncation) via Tracer's new result_full field, category 1 (derived
+# key_numbers) via the D1.1 carve-out extended to find_fabricated_claims.
+# --------------------------------------------------------------------- #
+_TWELVE_PILLARS = [
+    {"curve": "estr", "pillar_tenor": t, "dv01_eur": v}
+    for t, v in zip(
+        ["1W", "1M", "3M", "6M", "9M", "1Y", "18M", "2Y", "3Y", "4Y", "5Y", "7Y"],
+        [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1234.56, 0.9, 1.0, 1.1],
+        strict=True,
+    )
+]
+
+
+def _twelve_pillar_trace(tmp_path: Path, *, with_result_full: bool) -> Path:
+    """A compute_key_rate_dv01-shaped trace with a 12-item key_rate_dv01 list -- the 9th
+    element (index 8, "3Y", 1234.56) sits past Tracer._summarize's 8-item cap. With
+    `with_result_full=True` this models a post-T18 trace (result_full carries all 12);
+    with `with_result_full=False` it models a pre-T18 trace on disk (result_summary only,
+    truncated exactly as the real Tracer would have written it before this ticket)."""
+    call = {
+        "name": "compute_key_rate_dv01",
+        "result_summary": {"key_rate_dv01": [*_TWELVE_PILLARS[:8], "...<4 more items>"]},
+    }
+    if with_result_full:
+        call["result_full"] = {"key_rate_dv01": _TWELVE_PILLARS}
+    return _write_trace(tmp_path, [call])
+
+
+def test_find_fabricated_claims_not_fabricated_when_value_only_in_result_full(tmp_path):
+    """A claim citing the 9th element of a 12-element tool-result list is real -- the
+    model saw the tool's actual, untruncated output at run time (core/loop.py's
+    _dispatch_tool_use sends result.model_dump_json(), never the _summarize-capped
+    copy) -- so once the trace also persists result_full (Ticket T18), this must NOT be
+    flagged fabricated."""
+    trace_path = _twelve_pillar_trace(tmp_path, with_result_full=True)
+    trace_numbers = load_trace_tool_call_numbers(trace_path)
+    assert 1234.56 in trace_numbers  # confirms result_full, not result_summary, was read
+
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="ESTR 3Y pillar DV01",
+                value=1234.56,
+                unit="eur",
+                source_tool_call="compute_key_rate_dv01",
+            )
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["compute_key_rate_dv01"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert fabricated == []
+
+
+def test_find_fabricated_claims_still_fabricated_on_legacy_trace_without_result_full(tmp_path):
+    """Backward-compat: a trace written before Ticket T18 (no result_full key at all)
+    must keep behaving exactly as it did before this ticket -- load_trace_tool_call_numbers
+    falls back to the capped result_summary, so a value past the 8-item cap is still
+    (unavoidably -- the data was never persisted) absent, and the claim is still flagged.
+    This is not a residual bug: only a fresh run captures result_full; an already-persisted
+    legacy trace cannot retroactively recover data _summarize discarded at write time."""
+    trace_path = _twelve_pillar_trace(tmp_path, with_result_full=False)
+    trace_numbers = load_trace_tool_call_numbers(trace_path)
+    assert 1234.56 not in trace_numbers
+
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="ESTR 3Y pillar DV01",
+                value=1234.56,
+                unit="eur",
+                source_tool_call="compute_key_rate_dv01",
+            )
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["compute_key_rate_dv01"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert [c.value for c in fabricated] == [1234.56]
+
+
+def test_find_fabricated_claims_not_fabricated_when_value_is_delta_of_two_traceable_claims():
+    """ADR-005 Limitations #2 category 1: a key_numbers claim registering the DIFFERENCE
+    of two other real, traceable key_numbers (e.g. "Coupon change (scenario - base)",
+    mis-sourced by the agent as a call id rather than a tool name -- see
+    scenario_bull_flattener_2y30y_coupon in evals/DIAGNOSIS_20260713.md) must not be
+    flagged fabricated just because -83.35 itself never appears as a raw trace leaf --
+    only its two operands, the base and scenario coupons, do. Mirrors D1.1's prose-level
+    derived-delta carve-out, extended to key_numbers registration itself (Ticket T18)."""
+    trace_numbers = [2.4455632735200705, 1.6120824939508671]
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[
+            NumberedClaim(
+                label="Base coupon",
+                value=2.4455632735200705,
+                unit="pct",
+                source_tool_call="price_steepener_coupon",
+            ),
+            NumberedClaim(
+                label="Scenario coupon",
+                value=1.6120824939508671,
+                unit="pct",
+                source_tool_call="price_steepener_coupon",
+            ),
+            NumberedClaim(
+                label="Coupon change (scenario - base)",
+                value=-83.35,
+                unit="bp",
+                source_tool_call="call_4",
+            ),
+        ],
+        analysis="t",
+        assumptions=[],
+        caveats=[],
+        tool_trajectory=["price_steepener_coupon"],
+    )
+
+    fabricated = find_fabricated_claims(note, trace_numbers)
+
+    assert fabricated == []
 
 
 def test_find_fabricated_claims_flags_a_wholly_invented_value():

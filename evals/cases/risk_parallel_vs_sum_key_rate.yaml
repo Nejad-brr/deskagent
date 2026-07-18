@@ -1,12 +1,22 @@
-# Fixture note: swap_10y_irs_sum_krd_eur is the sum of key_rate_dv01 over the
-# FULL calibration ladder (every OIS/DEPO/IRS quote), computed directly via
-# eurates.risk.delta.key_rate_dv01 -- not the tool's coarse default pillar
-# subset. Tolerance is widened accordingly: a default-subset sum omits a
-# handful of small pillars whose individual contribution near a 10Y IRS's own
-# maturity is expected to be negligible (same "dominated by its own pillar"
-# property risk_swap_dv01_default_pillars_10y_irs's case exercises), so the
-# two sums should still land close, but not necessarily within D2's tight
-# default.
+# Ticket T20: compute_key_rate_dv01 now returns sum_key_rate_dv01_eur directly (a
+# tool-computed sum over exactly the pillars it bumped -- see that tool's docstring),
+# closing the tool/spec gap evals/DIAGNOSIS_20260713.md's T18 addendum (item 5b)
+# described: before this, "the sum across every pillar" had no way to reach
+# key_numbers without the model doing forbidden arithmetic itself (BLUEPRINT.md §6.3
+# D1), so this check could never pass. The query's "across every pillar" means the
+# model must call with pillars=['ALL'] for sum_key_rate_dv01_eur to be the full-ladder
+# figure this check expects -- with a restricted/default pillar set the tool would
+# correctly report a much smaller sum (see risk.py's docstring), and this check would
+# correctly FAIL, which is the intended behavior, not a spec bug.
+#
+# Fixture note: swap_10y_irs_sum_krd_eur is computed directly via
+# eurates.risk.delta.key_rate_dv01 over the FULL calibration ladder -- confirmed
+# (evals/fixtures/build.py, re-run for this ticket) to match compute_key_rate_dv01's
+# new sum_key_rate_dv01_eur field to within ~1e-10 EUR when called with
+# pillars=['ALL'], since both use the identical bump=1e-4 one-quote-at-a-time
+# reimplementation. Tolerance tightened accordingly (was 150.0, widened for a
+# default-subset approximation that no longer applies now the model cites a real
+# tool-computed sum rather than approximating one).
 id: risk_parallel_vs_sum_key_rate
 tags: [risk]
 query: "For the 10-year EUR IRS (EUR 10,000,000 notional), does the parallel DV01 roughly match the sum of the key-rate DV01s across every pillar? Give me both numbers."
@@ -23,11 +33,15 @@ ground_truth:
     # evals/scorecards/2026-07-11_baseline_v2_full.md's Known behaviors #2:
     # numeric FAIL 50%, a label collision rather than a wrong answer). The
     # tightened regex requires "sum"/"total" together with "pillar" AND
-    # excludes any label that also contains "other".
-    - label_match: "(?!.*\\bother\\b).*\\b(sum|total)\\b.*\\bpillar"
+    # excludes any label that also contains "other". `^`-anchored (Ticket T20
+    # full sweep): not currently exploitable by the known "other" collision
+    # (word order happens to make the unanchored form safe here), but every
+    # lookahead-based pattern gets the anchor for consistency -- see T18's
+    # bug writeup in evals/DIAGNOSIS_20260713.md.
+    - label_match: "^(?!.*\\bother\\b).*\\b(sum|total)\\b.*\\bpillar"
       expected: {source: fixture, key: swap_10y_irs_sum_krd_eur}
       unit: eur
-      tolerance_abs: 150.0
+      tolerance_abs: 1.0
   trajectory:
     must_call: [create_market_session, compute_key_rate_dv01]
     must_call_counts: {compute_key_rate_dv01: 1}

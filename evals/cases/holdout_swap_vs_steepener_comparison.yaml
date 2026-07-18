@@ -1,0 +1,44 @@
+# HOLDOUT CASE (Ticket T21, BLUEPRINT.md §10 -- implemented for the first
+# time in this ticket). Measured ONCE, never re-tuned.
+#
+# This case's query, label_match, tolerances, trajectory requirements, and
+# the fixtures it checks against are frozen the moment they're committed.
+# After the live run this case is part of, its score is reported exactly as
+# measured -- even if it's bad. Nobody (including future tickets) may adjust
+# this case's label_match, tolerance_abs, or the fixture values it targets
+# in response to having seen its result. If a live run reveals what looks
+# like a genuine spec defect (a bad regex, a wrong fixture, an unreachable
+# trajectory requirement), FLAG it explicitly for a human decision -- do not
+# fix it unilaterally. Iteratively tuning a case against its own observed
+# output is exactly what a holdout set exists to prevent: it would turn this
+# from an honest measurement into another case indistinguishable from the 36
+# that were already tuned against their own traces across tickets T17-T20.
+#
+# Angle: comparing two DIFFERENT structures side by side (not two scenarios
+# of the same structure, which the existing 36 cases already cover
+# extensively) -- a plain vanilla swap against the desk's CMS steepener,
+# same notional, forcing the agent to run two unrelated pricing/risk paths
+# and synthesize a genuine comparison across them.
+id: holdout_swap_vs_steepener_comparison
+tags: [holdout]
+query: "Got a client torn between a plain 10y EUR receiver swap and our usual 5y CMS 30y-2y steepener (4x leverage, 0%/6% floor/cap, rho 0.75), both on a EUR 10mm ticket. Which one's actually paying the fatter coupon today, and which one am I going to feel more on my book if rates just shift in parallel?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b10y\\b)(?=.*\\b(irs|swap)\\b)(?=.*rate)(?!.*dv01)"
+      expected: {source: fixture, key: holdout_10y_irs_par_pct}
+      unit: pct
+    - label_match: "^(?=.*\\bcoupon\\b)(?!.*dv01)"
+      expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
+      unit: pct
+    - label_match: "^(?=.*parallel)(?=.*dv01)(?=.*\\b(swap|irs)\\b)"
+      expected: {source: fixture, key: swap_10y_irs_parallel_dv01_eur}
+      unit: eur
+      tolerance_abs: 50.0
+    - label_match: "^(?=.*parallel)(?=.*dv01)(?=.*steepener)"
+      expected: {source: fixture, key: holdout_steepener_5y_parallel_dv01_eur}
+      unit: eur
+      tolerance_abs: 10.0
+  trajectory:
+    must_call: [create_market_session, get_forward_swap_rate, price_steepener_coupon, compute_key_rate_dv01]
+    must_call_counts: {compute_key_rate_dv01: 2}
+    must_not_call: []

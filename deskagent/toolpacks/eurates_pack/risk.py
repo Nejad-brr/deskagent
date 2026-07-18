@@ -413,6 +413,23 @@ class ComputeKeyRateDV01(Tool):
     `parallel_dv01_eur` is UNAFFECTED by `pillars` -- it is always one single
     full-ladder bump, since "parallel" should mean the whole curve moves.
 
+    `sum_key_rate_dv01_eur` (Ticket T20) is the sum of `dv01_eur` over exactly the
+    pillars in `key_rate_dv01` above -- i.e. over whatever `pillars` actually resolved
+    to for THIS call, never the full calibration ladder unless `pillars=['ALL']` was
+    passed. This is a DELIBERATE scope choice, not an oversight: comparing this field to
+    `parallel_dv01_eur` is only a meaningful "does the ladder sum reconcile with the
+    parallel bump" check when `pillars=['ALL']` -- with the default coarse subset or an
+    explicit partial list, `sum_key_rate_dv01_eur` sums only the pillars that were
+    actually bumped, so it will read far below `parallel_dv01_eur` whenever material risk
+    sits outside the requested subset, and citing it as if it were a full-ladder sum in
+    that case would misrepresent the ladder. Same resolution as Ticket T10b's
+    `get_curve_spreads` tool: whenever a query needs a derived quantity (there, a
+    curve-segment spread; here, a sum across pillars), a TOOL computes it and the model
+    only ever cites the result -- BLUEPRINT.md §6.3's D1 rule forbids the model
+    performing that arithmetic itself, and before this field existed, "does parallel
+    match the ladder sum" had no tool-sourced answer at all (see
+    `evals/DIAGNOSIS_20260713.md`'s T18 addendum, item 5b, and ADR-005).
+
     Sign convention (both kinds): dv01_eur is the change in the priced
     quantity (payer swap PV, or steepener coupon x notional) per +1bp bump
     of that pillar -- positive means the priced quantity RISES when that
@@ -438,6 +455,7 @@ class ComputeKeyRateDV01(Tool):
         #           key_rate_dv01=[KeyRateDV01Point(curve="euribor6m",
         #                                            pillar_tenor="10Y",
         #                                            dv01_eur=9130.5), ...],
+        #           sum_key_rate_dv01_eur=9128.9,  # sum over just the default pillars above
         #           parallel_dv01_eur=9310.2, meta=ToolMeta(compute_ms=...))
 
     Example (steepener) -- complete input JSON:
@@ -452,6 +470,9 @@ class ComputeKeyRateDV01(Tool):
         #                                            pillar_tenor="7Y", dv01_eur=-1834.2),
         #                          KeyRateDV01Point(curve="euribor6m",
         #                                            pillar_tenor="30Y", dv01_eur=2210.7)],
+        #           sum_key_rate_dv01_eur=376.5,  # just 7Y+30Y here -- NOT comparable to
+        #                                          # parallel_dv01_eur, since pillars was
+        #                                          # restricted to those two tenors only
         #           parallel_dv01_eur=-82.6, meta=ToolMeta(compute_ms=...))
     """
 
@@ -555,6 +576,7 @@ class ComputeKeyRateDV01(Tool):
         instrument_spec: InstrumentSpec
         pillars: list[str] | None
         key_rate_dv01: list["ComputeKeyRateDV01.KeyRateDV01Point"]
+        sum_key_rate_dv01_eur: float
         parallel_dv01_eur: float
         meta: ToolMeta
 
@@ -628,6 +650,7 @@ class ComputeKeyRateDV01(Tool):
             instrument_spec=spec,
             pillars=input.pillars,
             key_rate_dv01=points,
+            sum_key_rate_dv01_eur=sum(v for _, _, v in raw_points),
             parallel_dv01_eur=parallel,
             meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
         )

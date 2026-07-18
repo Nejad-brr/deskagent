@@ -7,16 +7,16 @@ Model: `claude-sonnet-4-6` · Cases: 3
 | case | tags | status | numeric | trajectory | provenance | refusal | qualitative | cost ($) | duration (ms) |
 |---|---|---|---|---|---|---|---|---|---|
 | lookup_estr_zero_rates_multi_tenor | lookup, core | ok | PASS (100%) | PASS (100%) | FAIL (74%) | n/a | n/a | 0.0549 | 21824 |
-| pricing_steepener_coupon_decomposition_witness | pricing | ok | FAIL (0%) | FAIL (75%) | FAIL (78%) | n/a | n/a | 0.0783 | 66040 |
-| pricing_steepener_reference_demo | pricing, core | ok | PASS (100%) | PASS (100%) | FAIL (60%) | n/a | n/a | 0.0595 | 45774 |
+| pricing_steepener_coupon_decomposition_witness | pricing | ok | FAIL (0%) | FAIL (75%) | FAIL (81%) | n/a | n/a | 0.0783 | 66040 |
+| pricing_steepener_reference_demo | pricing, core | ok | PASS (100%) | PASS (100%) | FAIL (62%) | n/a | n/a | 0.0595 | 45774 |
 
 ## Aggregates by tag
 
 | tag | n | numeric acc. | trajectory validity | unsupported-number rate | refusal pass rate | qualitative avg |
 |---|---|---|---|---|---|---|
-| core | 2 | 100.0% | 100.0% | 32.9% | n/a | n/a |
+| core | 2 | 100.0% | 100.0% | 31.9% | n/a | n/a |
 | lookup | 1 | 100.0% | 100.0% | 26.3% | n/a | n/a |
-| pricing | 2 | 50.0% | 87.5% | 30.8% | n/a | n/a |
+| pricing | 2 | 50.0% | 87.5% | 28.3% | n/a | n/a |
 
 ## Provenance violations
 
@@ -32,17 +32,10 @@ Model: `claude-sonnet-4-6` · Cases: 3
 - unsupported_number: '2.1' (unit=ratio) in context: ...a terminal policy rate around 2.1–2.4% with minimal convexity p...
 - unsupported_number: '2.4%' (unit=pct) in context: ...rminal policy rate around 2.1–2.4% with minimal convexity premiu...
 - matched_derived_delta: 2 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
-- fabricated_claim: 'ESTR 2s10s zero spread' value=50.56 unit=bp source_tool_call='get_zero_rates' matches no tool_call result in evals/runs/20260709T151356Z/lookup_estr_zero_rates_multi_tenor.jsonl
-- fabricated_claim: 'ESTR 10s30s zero spread' value=4.19 unit=bp source_tool_call='get_zero_rates' matches no tool_call result in evals/runs/20260709T151356Z/lookup_estr_zero_rates_multi_tenor.jsonl
+- trace check: all 8 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
-### pricing_steepener_coupon_decomposition_witness (78% supported)
+### pricing_steepener_coupon_decomposition_witness (81% supported)
 
-- unsupported_number: '0' (unit=ratio) in context: ... + E[max(0% - 4·(CMS30-CMS2), 0)]  ← floor value  (+)
-  - E[m...
-- unsupported_number: '0' (unit=ratio) in context: ... - E[max(4·(CMS30-CMS2) - 6%, 0)]  ← cap value    (-)
-```
-
-Ra...
 - unsupported_number: '1' (unit=ratio) in context: ...llared runs**.
 
 ---
@@ -70,9 +63,9 @@ The uncollared run (floor = −99%, cap = 99%) returns **1.6796%...
 - unsupported_number: '69%' (unit=pct) in context: ...5% expected coupon, roughly **69%** is linear (CMS carry + conv...
 - unsupported_number: '31%' (unit=pct) in context: ...(CMS carry + convexity) and **31%** is optionality premium, alm...
 - matched_derived_delta: 1 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
-- fabricated_claim: 'Net optionality value (floor − cap premium, i.e. total − linear)' value=0.7659 unit=pct source_tool_call='derived: price_steepener_coupon (floor=0%, cap=6%) minus price_steepener_coupon (floor=-99%, cap=99%)' matches no tool_call result in evals/runs/20260709T151356Z/pricing_steepener_coupon_decomposition_witness.jsonl
+- trace check: all 9 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
-### pricing_steepener_reference_demo (60% supported)
+### pricing_steepener_reference_demo (62% supported)
 
 - unsupported_number: '4' (unit=ratio) in context: ...The 5Y CMS 30Y-2Y steepener (4× leverage, 0%/6% floor/cap, ρ...
 - unsupported_number: '6%' (unit=pct) in context: ...2Y steepener (4× leverage, 0%/6% floor/cap, ρ=0.75) prices at ...
@@ -103,10 +96,9 @@ The...
 - unsupported_number: '1.55%' (unit=pct) in context: ... leveraged spread is ~155bp (≈1.55%), but the floor at 0% is in-t...
 - unsupported_number: '6%' (unit=pct) in context: ...n go negative) and the cap at 6% is out-of-the-money — the net...
 - unsupported_number: '4' (unit=ratio) in context: ...erence from the simple linear 4×spread. Correlation ρ=0.75 co...
-- unsupported_number: '0' (unit=ratio) in context: ...ad distribution relative to ρ=0 (spread vol is lower when the...
 - unsupported_number: '0.35' (unit=ratio) in context: ...0 has a steeper left skew (ρ=−0.35 vs −0.21 for CMS2), making it...
 - unsupported_number: '0.21' (unit=ratio) in context: ...teeper left skew (ρ=−0.35 vs −0.21 for CMS2), making its distrib...
-- matched_derived_delta: 7 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
+- matched_derived_delta: 8 number(s) supported via D1.1's derived-delta rule (difference of two key_numbers)
 - trace check: all 9 key_numbers claim(s) traceable to a tool_call result (or exempt via the assumption sentinel)
 
 

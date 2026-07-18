@@ -2,8 +2,11 @@ id: lookup_euribor6m_zero_rate_10y
 tags: [lookup]
 query: "Where's the Euribor 6M curve sitting at the 10-year point?"
 ground_truth:
+  # Ticket T20 full label_match sweep: bare "euribor"+"10y" also matched
+  # "Euribor 6M 10Y discount factor" (same curve/tenor, wrong metric, ratio
+  # unit) -- confirmed ambiguous on 3/3 traces this case appears in.
   numeric:
-    - label_match: "euribor.*10y|10y.*euribor"
+    - label_match: "(?=.*euribor)(?=.*\\b10y\\b)(?=.*\\bzero rate\\b)"
       expected: {source: fixture, key: euribor6m_zero_10y_pct}
       unit: pct
   trajectory:

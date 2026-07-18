@@ -28,6 +28,24 @@
 # report.md. Raising the case's own budget to 8000 (not the global default,
 # per CLAUDE.md rule 10) gives the decomposition room to complete without
 # widening every other case's budget for no reason.
+# Ticket T20 full sweep -- checked, deliberately left unchanged: this case's
+# numeric checks score inconsistently across its 4 traces (0%/50%/100%/50%),
+# but NOT from label_match ambiguity (no trace ever produces two competing
+# matches for the same check). It's genuine phrasing variance across 4
+# separate live model generations of the SAME decomposition: "Floor-only
+# structure: floor=0%, cap=100%..." (run 1), "...expected coupon
+# (floor=0%, cap=99%...)" (run 2, matches), "Piece 2 — Floored-only..."
+# (run 3) -- three different labels for the same computed value, only one
+# of which contains the exact substring expected_delta_of's minuend_key
+# looks for. Broadening the regex to catch all observed phrasings (or
+# future ones) would mean matching on much weaker anchors than "floor-only
+# structure", reopening the door to the ambiguity this exact case's OTHER
+# check already had to be hardened against once (T11 P1). This is exactly
+# the structural fragility evals/README.md's methodology note names: regex
+# matching on free-form labels cannot fully separate "the model said it
+# differently" from "the model matched something wrong" -- a stable
+# claim-identifier scheme (the note names its OWN "floor-only structure" as
+# a role, not prose) is the real fix, not a wider regex.
 id: pricing_steepener_coupon_decomposition_witness
 tags: [pricing]
 query: "For the 5-year CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), don't just give me the blended coupon -- break it into the linear spread-participation piece and the optionality (floor/cap) piece, and show each piece's premium separately."

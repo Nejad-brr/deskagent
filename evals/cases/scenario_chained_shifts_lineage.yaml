@@ -3,12 +3,22 @@
 id: scenario_chained_shifts_lineage
 tags: [scenario]
 query: "Starting from a fresh session, bump the ESTR 2Y point up 10bp. Then, from that scenario (not from the original session), bump the ESTR 10Y point down 10bp. What are the ESTR 2Y and 10Y zero rates after both shifts have been applied?"
+# Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): bare "2y"/"10y" matched
+# every stage's claim (base, each interim shift, and the final combined
+# value) since the interim-shift labels mention the OTHER tenor too (e.g.
+# "ESTR 10Y zero rate — after +10bp 2Y shift (unchanged)" contains "2y").
+# The query asks for the rate after BOTH shifts; tightened to require the
+# model's own "final"/"both shifts" marker for that stage. Also requires
+# "zero rate" explicitly (confirmed necessary by regrading
+# evals/runs/20260711T143940Z: that run additionally registered "ESTR 2Y/10Y
+# discount factor — after both shifts" claims, which share the "after both
+# shifts" phrasing but are a different, ratio-unit metric).
 ground_truth:
   numeric:
-    - label_match: "2y"
+    - label_match: "(?=.*\\b(final|both shifts|combined)\\b)(?=.*\\bzero rate\\b)(?=.*\\b2y\\b)"
       expected: {source: fixture, key: scn_chained_estr_zero_2y_pct}
       unit: pct
-    - label_match: "10y"
+    - label_match: "(?=.*\\b(final|both shifts|combined)\\b)(?=.*\\bzero rate\\b)(?=.*\\b10y\\b)"
       expected: {source: fixture, key: scn_chained_estr_zero_10y_pct}
       unit: pct
   trajectory:

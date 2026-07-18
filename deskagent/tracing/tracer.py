@@ -100,16 +100,32 @@ class Tracer:
 
         `args` is the raw tool_use input; `result` is whatever
         `ToolRegistry.dispatch()` returned (an Output model or a ToolError).
-        Both are shrunk via `_summarize` before being written -- CLAUDE.md
-        rule 7 applies to trace files too, not just the model's context.
+        `args` and `result_summary` are shrunk via `_summarize` before being
+        written -- CLAUDE.md rule 7 applies to trace files too, not just the
+        model's context -- and remain the field the Streamlit viewer and any
+        human reading the JSONL by eye should use.
+
+        `result_full` (Ticket T18) is the SAME `result`, dumped without
+        `_summarize`'s list cap. This does not re-open CLAUDE.md rule 7: rule 7
+        is about what's compact enough for the *model's context* (tokens,
+        cost), and `result_full` is never sent to the model or shown in the
+        viewer -- its only reader is `evals.graders.provenance`'s D1.2
+        trace-provenance check (`load_trace_tool_call_numbers`), which needs
+        the tool's real output to tell "value past the 8-item cap" apart from
+        "value the model invented" (see ADR-005's Limitations #2, category 2,
+        and its T18 addendum). Kept as a second field rather than replacing
+        `result_summary` so every existing reader of the truncated field
+        (viewer, humans, pre-T18 tests) is unaffected.
         """
         is_error = isinstance(result, ToolError)
+        result_json = result.model_dump(mode="json")
         self._write(
             "tool_call",
             {
                 "name": name,
                 "args": _summarize(args),
-                "result_summary": _summarize(result.model_dump(mode="json")),
+                "result_summary": _summarize(result_json),
+                "result_full": result_json,
                 "compute_ms": compute_ms,
                 "error": f"{result.code}: {result.message}" if is_error else None,
             },

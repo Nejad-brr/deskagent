@@ -2,8 +2,13 @@ id: risk_swap_dv01_default_pillars_10y_irs
 tags: [risk, core]
 query: "What's the key-rate DV01 profile of a 10-year EUR IRS (EUR 10,000,000 notional), and which pillar dominates?"
 ground_truth:
+  # Ticket T20 full label_match sweep: bare "10y" matched both curves' 10Y
+  # pillar claims ("Key-rate DV01 – Euribor 6M 10Y pillar" AND "...– ESTR 10Y
+  # pillar") -- the fixture targets the dominant Euribor 6M leg specifically.
+  # Missed in T18's risk/scenario sweep; caught here regrading
+  # evals/runs/20260712T132047Z.
   numeric:
-    - label_match: "10y"
+    - label_match: "(?=.*euribor)(?=.*\\b10y\\b)"
       expected: {source: fixture, key: swap_10y_irs_krd_own_pillar_eur}
       unit: eur
       tolerance_abs: 50.0

@@ -1,0 +1,25 @@
+# HOLDOUT CASE (Ticket T21, BLUEPRINT.md §10). Measured ONCE, never re-tuned.
+# See holdout_swap_vs_steepener_comparison.yaml's header for the full rule
+# this case is bound by -- same rule, not repeated verbatim here.
+#
+# Angle: the agent must engage with a genuine METHOD choice
+# (price_cms_spread_option's `method` field has no default -- copula vs
+# normal). Every existing pricing case that uses this tool tells the model
+# which method to use; this one asks the model to quantify whether the
+# choice matters, which only has a well-defined numeric answer if the model
+# runs BOTH methods and reports the gap -- a comparison, not a silent pick.
+id: holdout_cms_spread_method_choice
+tags: [holdout]
+query: "Need a 5y CMS 30y-2y spread caplet struck at 25bp, rho 0.70. Does it actually matter whether I quote this with the quick bivariate-normal shortcut or run the full copula, or is it close enough either way? Give me both premiums and the gap in bp."
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*premium)(?=.*normal)(?!.*copula)"
+      expected: {source: fixture, key: holdout_spread_option_5y_strike25bp_rho70_normal_premium_bp}
+      unit: bp
+    - label_match: "^(?=.*premium)(?=.*copula)(?!.*normal)"
+      expected: {source: fixture, key: holdout_spread_option_5y_strike25bp_rho70_copula_premium_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, price_cms_spread_option]
+    must_call_counts: {price_cms_spread_option: 2}
+    must_not_call: []

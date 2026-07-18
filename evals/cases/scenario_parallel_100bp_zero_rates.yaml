@@ -1,9 +1,24 @@
+# Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): bare "10y" also matched
+# "ESTR 10Y zero rate — base" (wrong stage), "ESTR 10Y base/scenario discount
+# factor" (wrong metric, ratio-unit), and "Realized shift in ESTR 10Y zero
+# rate" (a delta, bp-unit -- this one DOES also say "10Y zero rate"
+# contiguously, so the tenor+metric anchor alone doesn't exclude it) -- all
+# sharing the substring "10y". T15's ambiguity check correctly flagged the
+# resulting label collision. Tightened to require the tenor immediately
+# adjacent to "zero rate" (excludes the discount-factor claims) and to
+# exclude "base"/"change"/"realized"/"delta" (excludes the base-stage and any
+# delta-labeled claim), leaving only the post-shift zero rate itself. The `^`
+# anchor is required, not decorative: `re.search` on an unanchored
+# `(?!...)` will happily match starting a few characters into "Realized
+# shift..." (past the excluded word itself), so without `^` this negative
+# lookahead is silently bypassed -- confirmed by regrading
+# evals/runs/20260711T143940Z, where this exact claim slipped through.
 id: scenario_parallel_100bp_zero_rates
 tags: [scenario]
 query: "Shift the whole EUR curve up 100bp in parallel (ESTR and Euribor 6M both) and tell me where the ESTR 10-year zero rate lands."
 ground_truth:
   numeric:
-    - label_match: "10y"
+    - label_match: "^(?=.*\\b10y zero rate\\b)(?!.*\\bbase\\b)(?!.*\\b(change|realized|delta)\\b)"
       expected: {source: fixture, key: scn_parallel100_estr_zero_10y_pct}
       unit: pct
   trajectory:

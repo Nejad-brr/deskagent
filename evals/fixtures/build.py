@@ -482,6 +482,81 @@ def build_fixtures() -> dict[str, float]:
     # fix, without hard-coding "0.75" as a magic literal in the case YAML.
     values["desk_default_rho"] = 0.75
 
+    # === Ticket T21: holdout case portfolio (evals/cases/holdout_*.yaml) ======
+    # BLUEPRINT.md §10, implemented for the first time here. These fixtures are
+    # computed once, the same way as every fixture above (direct eurates calls,
+    # never through a deskagent tool) -- see this module's docstring. The
+    # holdout rule that matters is downstream of this file: once the cases
+    # referencing these keys are committed and dry-run-validated, neither the
+    # fixtures nor the cases' label_match/tolerances get tuned against a live
+    # run's results (see each holdout case YAML's own header comment).
+
+    # --- holdout: 10Y EUR IRS spot par rate vs the 5Y steepener's coupon,
+    # and each structure's own parallel DV01 (two-structure comparison) -------
+    holdout_irs10_par_pct, _holdout_irs10_ann = _forward_and_annuity(estr, euribor, "0Y", "10Y")
+    values["holdout_10y_irs_par_pct"] = holdout_irs10_par_pct
+
+    parallel_bumped_estr, parallel_bumped_euribor = _scenario_curves(
+        [
+            CurveShift(curve="estr", tenor="ALL", shift_bp=1.0),
+            CurveShift(curve="euribor6m", tenor="ALL", shift_bp=1.0),
+        ]
+    )
+    parallel_bumped_cube, _err = _rebuild_cube(
+        cube, _VAL_DATE, parallel_bumped_estr, parallel_bumped_euribor, None
+    )
+    parallel_bumped_coupon_pct = _steepener_coupon_pct_on(
+        parallel_bumped_estr, parallel_bumped_euribor, parallel_bumped_cube
+    )
+    # Matches ComputeKeyRateDV01's own _steepener_key_rate_dv01 parallel
+    # computation exactly: one +1bp bump on BOTH curves' full ladder, reprice,
+    # scale by notional. base_steepener_coupon_pct was already computed above
+    # (the T5b locality fixtures section) at the same 4x/0%/6%/rho=0.75 defaults.
+    values["holdout_steepener_5y_parallel_dv01_eur"] = (
+        _DEFAULT_NOTIONAL_EUR * (parallel_bumped_coupon_pct - base_steepener_coupon_pct) / 100
+    )
+
+    # --- holdout: CMS spread caplet, normal vs copula method (does the method
+    # choice matter?) at a strike/rho pair not used by any other case ---------
+    holdout_strike = 0.0025  # 25bp
+    holdout_rho = 0.70
+    holdout_premium_normal = spread_option_normal(
+        cms30,
+        cms2,
+        p30.vol(p30.forward),
+        p2.vol(p2.forward),
+        holdout_rho,
+        holdout_strike,
+        p30.expiry,
+    )
+    values["holdout_spread_option_5y_strike25bp_rho70_normal_premium_bp"] = (
+        holdout_premium_normal * 1e4
+    )
+    holdout_premium_copula = spread_option_copula(m30, m2, holdout_rho, holdout_strike)
+    values["holdout_spread_option_5y_strike25bp_rho70_copula_premium_bp"] = (
+        holdout_premium_copula * 1e4
+    )
+
+    # --- holdout: 3-point ESTR twist in one scenario (2Y/10Y/30Y simultaneously,
+    # distinct from every existing scenario case's 1- or 2-leg shape) ---------
+    twist_estr, _twist_euribor = _scenario_curves(
+        [
+            CurveShift(curve="estr", tenor="2Y", shift_bp=15.0),
+            CurveShift(curve="estr", tenor="10Y", shift_bp=-10.0),
+            CurveShift(curve="estr", tenor="30Y", shift_bp=20.0),
+        ]
+    )
+    values["holdout_twist_estr_zero_2y_pct"], _ = _zero_rate_and_df(twist_estr, "2Y")
+    values["holdout_twist_estr_zero_10y_pct"], _ = _zero_rate_and_df(twist_estr, "10Y")
+    values["holdout_twist_estr_zero_30y_pct"], _ = _zero_rate_and_df(twist_estr, "30Y")
+
+    # holdout_carry_vs_cheap_rich_euribor10y.yaml and
+    # holdout_vanilla_swaption_not_supported.yaml need no new fixtures: the
+    # former reuses nss_euribor6m_10y_residual_bp and
+    # carry_euribor6m_10y_3m_total_bp (computed above, same tenor/curve, no
+    # reason to duplicate); the latter is a refusal_or_note case with no
+    # numeric ground truth at all (see its own YAML).
+
     return values
 
 

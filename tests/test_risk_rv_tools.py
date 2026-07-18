@@ -133,6 +133,50 @@ def test_swap_key_rate_dv01_sums_to_parallel(swap_dv01):
 
 
 @pytest.mark.slow
+def test_swap_key_rate_dv01_sum_field_matches_manual_sum(swap_dv01):
+    """Ticket T20: sum_key_rate_dv01_eur is exactly sum(p.dv01_eur for p in key_rate_dv01)
+    -- tool-computed, so the model never has to add the list up itself (BLUEPRINT.md
+    §6.3 D1)."""
+    total = sum(p.dv01_eur for p in swap_dv01.key_rate_dv01)
+    assert swap_dv01.sum_key_rate_dv01_eur == pytest.approx(total)
+
+
+@pytest.mark.slow
+def test_swap_key_rate_dv01_sum_field_reconciles_with_parallel_only_at_pillars_all(swap_dv01):
+    """With pillars=['ALL'] (this fixture), sum_key_rate_dv01_eur covers the full ladder,
+    so it lands close to parallel_dv01_eur -- same convexity/cross-term tolerance as the
+    plain sum-vs-parallel check above."""
+    assert swap_dv01.sum_key_rate_dv01_eur == pytest.approx(
+        swap_dv01.parallel_dv01_eur, rel=KRD_SUM_TOL_REL
+    )
+
+
+def test_swap_key_rate_dv01_sum_field_is_not_a_full_ladder_stand_in_when_pillars_restricted(
+    session,
+):
+    """Ticket T20 -- the scope guard the docstring warns about: restrict `pillars` to a
+    tenor with (provably) ~zero risk for this instrument, and sum_key_rate_dv01_eur must
+    reflect ONLY that restricted subset (~0), nowhere near parallel_dv01_eur (~8865) --
+    it must never be read as a full-ladder reconciliation unless pillars=['ALL']."""
+    registry, _store, session_id = session
+    result = registry.dispatch(
+        "compute_key_rate_dv01",
+        {
+            "session_id": session_id,
+            "kind": "swap",
+            "curve": "euribor6m",
+            "maturity": "10Y",
+            "pillars": ["2Y"],
+        },
+    )
+    assert isinstance(result, ComputeKeyRateDV01.Output)
+    total = sum(p.dv01_eur for p in result.key_rate_dv01)
+    assert result.sum_key_rate_dv01_eur == pytest.approx(total)
+    assert abs(result.sum_key_rate_dv01_eur) < 1.0  # ~0: 2Y carries negligible risk here
+    assert abs(result.sum_key_rate_dv01_eur - result.parallel_dv01_eur) > 1000.0
+
+
+@pytest.mark.slow
 def test_swap_key_rate_dv01_dominated_by_own_pillar(swap_dv01):
     dominant = max(swap_dv01.key_rate_dv01, key=lambda p: abs(p.dv01_eur))
     assert dominant.curve == "euribor6m"
@@ -278,6 +322,36 @@ def test_steepener_key_rate_dv01_sums_to_parallel(steepener_dv01):
     total = sum(p.dv01_eur for p in steepener_dv01.key_rate_dv01)
     overall_max = max(abs(p.dv01_eur) for p in steepener_dv01.key_rate_dv01)
     assert total == pytest.approx(steepener_dv01.parallel_dv01_eur, abs=0.02 * overall_max)
+
+
+@pytest.mark.slow
+def test_steepener_key_rate_dv01_sum_field_matches_manual_sum(steepener_dv01):
+    """Ticket T20: sum_key_rate_dv01_eur is exactly sum(p.dv01_eur for p in key_rate_dv01)
+    on the steepener path too."""
+    total = sum(p.dv01_eur for p in steepener_dv01.key_rate_dv01)
+    assert steepener_dv01.sum_key_rate_dv01_eur == pytest.approx(total)
+
+
+def test_steepener_key_rate_dv01_sum_field_negligible_when_restricted_to_2y(session):
+    """Ticket T20, steepener path: the T5b locality finding says the 2Y pillar barely
+    moves this coupon at a 5Y expiry -- restrict `pillars` to just it, and
+    sum_key_rate_dv01_eur must reflect only that (near-zero), not the full-ladder
+    parallel_dv01_eur, confirming the field is scoped to what was actually returned."""
+    registry, _store, session_id = session
+    result = registry.dispatch(
+        "compute_key_rate_dv01",
+        {
+            "session_id": session_id,
+            "kind": "steepener",
+            "expiry": "5Y",
+            "rho": 0.75,
+            "pillars": ["2Y"],
+        },
+    )
+    assert isinstance(result, ComputeKeyRateDV01.Output)
+    total = sum(p.dv01_eur for p in result.key_rate_dv01)
+    assert result.sum_key_rate_dv01_eur == pytest.approx(total)
+    assert abs(result.sum_key_rate_dv01_eur) < 5.0  # negligible vs. the ~83 EUR parallel signal
 
 
 @pytest.mark.slow

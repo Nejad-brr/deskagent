@@ -1,5 +1,5 @@
 """Provenance grader (BLUEPRINT.md §6.3 #3, Ticket T9 decision D1, extended D1.1 by T10c P5,
-D1.2 by T13).
+D1.2 by T13, D1.2 fixed/extended by T18, unit-equivalence widened to ratio by T19).
 
 D1 (strict provenance rule, adopted after a manual trace audit): every
 number appearing in `DeskNote.thesis` or `DeskNote.analysis` must either
@@ -36,12 +36,37 @@ themselves are real: a `NumberedClaim` with a fabricated `value` and a plausible
 never called at all) restates itself trivially and sailed through both D1 and D1.1 at
 100%. D1.2 closes that gap by checking `note.key_numbers` directly against the run's own
 trace, independent of prose: `find_fabricated_claims` flags any non-assumption claim
-whose `value` matches no numeric field in any `tool_call` event's `result_summary` in the
+whose `value` matches no numeric field in any `tool_call` event's real tool output in the
 trace file. This runs only when `grade_provenance` is given a `trace_path` (the runner
 always has one; a hand-built unit test that only wants D1/D1.1 behavior may omit it, and
 D1.2 is then simply skipped -- see `grade_provenance`'s docstring). See
 `docs/decisions/ADR-005-trace-provenance-check.md` for the audit, the fix, and its
 documented residual limitation (value coincidence, not tool identity).
+
+D1.2 was itself found to false-positive two ways by a T13 regrade audit (ADR-005's
+Limitations #2), both fixed/closed by Ticket T18:
+- **Category 1 (derived key_numbers)**: a `key_numbers` entry that is itself the
+  registered difference of two other real, traceable `key_numbers` (e.g. "Coupon change
+  (scenario - base)") has no raw leaf of its own in any tool result -- only its two
+  operands do. Fixed by extending D1.1's derived-delta carve-out to `key_numbers`
+  themselves, not just prose -- see `find_fabricated_claims`'s docstring and
+  `_directly_traceable_key_numbers`.
+- **Category 2 (list truncation)**: `Tracer._summarize`'s `_MAX_LIST_ITEMS=8` cap
+  (CLAUDE.md rule 7) truncates a long list-shaped tool result before it reaches the trace
+  file, so a real value past the 8th item was invisible to D1.2 even though the model saw
+  and correctly cited the tool's real, untruncated response. Fixed by `Tracer.tool_call`
+  persisting an untruncated `result_full` field alongside the display-oriented
+  `result_summary`; `load_trace_tool_call_numbers` reads `result_full` when present (see
+  that function's docstring for the fallback behavior on pre-T18 traces).
+
+Validating the T18 fixes (regrading every committed run) surfaced a third, distinct
+false-positive family, closed by Ticket T19: **ratio<->pct/bp equivalence**. A tool
+field like SABR's `shift=0.03` (unit="ratio" by this module's bare-number default) is
+frequently restated by the model as "3.0%" (pct) -- a completely standard unit
+conversion, not a fabrication -- but the equivalence check only ever covered pct<->bp,
+never ratio against either. See `_unit_equivalents` (the generalization of the old
+pct/bp-only `_pct_bp_equivalent`) for the fix and its documented coincidence-match
+trade-off.
 
 Known limitations of the regex extraction (documented, not oversights --
 this is a regex over free-form model prose, not a parser):
@@ -104,12 +129,15 @@ Matching (`classify_numbers` / `_matches_any`), beyond plain same-unit,
 within-tolerance comparison -- both added in Ticket T9c after auditing
 real `--provenance-debug` output for false positives that were matching
 bugs, not real D1 violations:
-- pct/bp equivalence: a bp-unit number is also checked against pct-unit
-  key_numbers (and vice versa) after converting by the fixed 1 pct = 100 bp
-  factor, with that side's own rounding tolerance -- "0.39%" and "39bp" (or
-  "167.96bp" and "1.6796%") are the same figure written two ways, not an
-  unsupported one just because the note picked a different unit than
-  key_numbers did.
+- ratio/pct/bp equivalence: a bp-unit number is also checked against pct- and
+  ratio-unit key_numbers (and vice versa in every direction) after converting
+  via `_UNIT_SCALE`'s fixed 1 ratio = 100 pct = 10,000 bp factors, with that
+  side's own rounding tolerance -- "0.39%" and "39bp" (or "167.96bp" and
+  "1.6796%") are the same figure written two ways, not an unsupported one
+  just because the note picked a different unit than key_numbers did; so is
+  a bare "0.03" restating a "3.0%" (or "300bp") key_number (Ticket T19 --
+  see `_unit_equivalents`'s docstring for why "ratio" was added later than
+  pct/bp, and the coincidence-match risk that widening accepts).
 - Bare numbers (no %, bp, x, or EUR marker -- see extraction limitations
   above) get a second matching pass against `key_numbers` **ignoring
   unit**, comparing value only with the "ratio" tolerance: a markdown table
@@ -344,23 +372,53 @@ Classification = (
 ASSUMPTION_SOURCE_TOOL_CALL = "assumption"
 
 
-#: 1 pct == 100 bp -- fixed conversion factor for the pct/bp equivalence
-#: check in `_matches_any` (Ticket T9c item 2c). "0.39%" and "39bp" are the
-#: same figure written in two units, not two independent numbers.
-_PCT_BP_FACTOR = 100.0
+#: Fixed-scale unit family for provenance equivalence checks (pct/bp, Ticket T9c item
+#: 2c; extended to ratio, Ticket T19): every pair in {"ratio", "pct", "bp"} is a
+#: constant multiple of every other -- 1 ratio == 100 pct == 10,000 bp. "0.39%" and
+#: "39bp" are the same figure written in two units, not two independent numbers, and so
+#: is a tool's `shift=0.03` (ratio, `_UNIT_BY_GROUP`'s bare-number default) restated as
+#: "3.0%" or "300bp". `eur` has no fixed relationship to any of these and is
+#: deliberately absent -- there is no scale factor between a EUR amount and a
+#: rate/ratio, so no conversion is invented for it.
+_UNIT_SCALE: dict[str, float] = {"ratio": 1.0, "pct": 100.0, "bp": 10_000.0}
 
 
-def _pct_bp_equivalent(value: float, unit: str) -> tuple[float, str] | None:
-    """The (value, unit) `value`/`unit` would be if expressed in the other pct/bp unit.
+def _unit_equivalents(value: float, unit: str) -> list[tuple[float, str]]:
+    """Every OTHER convertible unit's equivalent representation of `value` (given `unit`).
 
-    Returns None for any unit other than "pct"/"bp" -- there's no equivalent
-    conversion for ratio/eur numbers.
+    Ticket T19: generalizes the original pct<->bp-only conversion (Ticket T9c item 2c)
+    to the full {"ratio", "pct", "bp"} family via `_UNIT_SCALE` -- closes a gap a T18
+    regrade found (`evals/DIAGNOSIS_20260713.md`): a tool's `shift=0.03` (ratio)
+    restated by the model as "3.0%" (pct) was invisible to both D1's prose matching and
+    D1.2's trace check, since neither equivalence checked ratio against pct/bp, only pct
+    against bp. Returns `[]` for `unit not in _UNIT_SCALE` (i.e. "eur").
+
+    Coincidence-match risk (documented, not overlooked -- judged acceptable, see below):
+    "ratio" is this grader's bare-number catch-all (`_UNIT_BY_GROUP`'s "bare" default),
+    used for leverage, correlation, discount factors, and any unlabeled table cell
+    alike -- unlike pct/bp, which are (almost) always the same *kind* of quantity (a
+    rate or spread) just scaled differently, "ratio" numbers span many unrelated
+    quantity types. Widening ratio<->pct/bp equivalence therefore widens the
+    coincidence-match surface more than the original pct<->bp equivalence did: e.g. a
+    correlation rho=0.75 (ratio) is now also checked against a 75%/7500bp key_number,
+    which could coincidentally exist for an unrelated reason. Accepted because (a) it
+    only ever turns a stricter classification (`unsupported`/`fabricated`) into a looser
+    one (`supported`/not-fabricated) -- the failure mode is a false negative (a real
+    problem going uncaught), never a false new failure, matching every other tolerance
+    widening this module already makes (ADR-005's "permissive in the direction of not
+    accusing a real claim" principle); and (b) the numeric grader (D2,
+    `evals/graders/numeric.py`) independently checks the claimed VALUE against the
+    fixture, so a coincidental provenance match here cannot let a wrong NUMBER pass the
+    suite, only a wrong *classification* of an already-correct number's source.
     """
-    if unit == "pct":
-        return value * _PCT_BP_FACTOR, "bp"
-    if unit == "bp":
-        return value / _PCT_BP_FACTOR, "pct"
-    return None
+    if unit not in _UNIT_SCALE:
+        return []
+    base_value = value / _UNIT_SCALE[unit]
+    return [
+        (base_value * scale, other_unit)
+        for other_unit, scale in _UNIT_SCALE.items()
+        if other_unit != unit
+    ]
 
 
 def _matches_any(
@@ -374,9 +432,11 @@ def _matches_any(
     Three passes, each widening on a real false-positive family found by the
     T9c trace audit (see this module's docstring):
     1. Same unit, within that unit's rounding tolerance -- the original rule.
-    2. pct/bp equivalence (item 2c): converts `number` to its pct/bp opposite
-       and retries with the converted unit's own tolerance, so "39bp" matches
-       a "0.39%" key_number and vice versa.
+    2. ratio/pct/bp equivalence (item 2c, extended ratio<->pct/bp by Ticket T19):
+       converts `number` to each of its other convertible-unit representations and
+       retries with the converted unit's own tolerance, so "39bp" matches a "0.39%"
+       key_number, and a bare "0.03" matches a "3.0%" (or "300bp") key_number, and
+       vice versa in both cases.
     3. `allow_bare_any_unit` (item 2a, `classify_numbers` only sets this for
        the `key_numbers` universe): a bare number (no %, bp, x, or EUR
        marker -- see `ExtractedNumber.has_unit_marker`) also matches on value
@@ -389,9 +449,7 @@ def _matches_any(
     ):
         return True
 
-    equivalent = _pct_bp_equivalent(number.value, number.unit)
-    if equivalent is not None:
-        equiv_value, equiv_unit = equivalent
+    for equiv_value, equiv_unit in _unit_equivalents(number.value, number.unit):
         equiv_tolerance = _ROUNDING_TOLERANCE_ABS[equiv_unit]
         if any(
             unit == equiv_unit and abs(value - equiv_value) <= equiv_tolerance
@@ -416,46 +474,59 @@ def _delta_candidates(
     particular sign convention -- "the coupon rises ~90bp" and a literal
     "-90bp" both restate the same magnitude) when `pair_unit == target_unit`
     -- a plain same-unit subtraction, no conversion needed. When they differ,
-    only a pct/bp conversion of the DIFFERENCE (not of `value_i`/`value_j`
-    individually) is attempted, matching D1.1's "difference of two key_numbers
-    of the same unit, after pct/bp conversion" wording exactly. Returns an
-    empty list if no conversion applies (e.g. `pair_unit="ratio"`,
-    `target_unit="bp"` -- there's no fixed factor between those).
+    only a ratio/pct/bp conversion (Ticket T19; was pct/bp-only, Ticket T9c)
+    of the DIFFERENCE (not of `value_i`/`value_j` individually) is attempted,
+    matching D1.1's "difference of two key_numbers of the same unit, after
+    unit conversion" wording. Returns an empty list if no conversion applies
+    (e.g. `pair_unit="eur"`, `target_unit="bp"` -- there's no fixed factor
+    between a EUR amount and a rate/ratio).
     """
     delta = value_i - value_j
     if pair_unit == target_unit:
         return [delta, -delta]
-    equivalent = _pct_bp_equivalent(delta, pair_unit)
-    if equivalent is not None:
-        equiv_value, equiv_unit = equivalent
+    for equiv_value, equiv_unit in _unit_equivalents(delta, pair_unit):
         if equiv_unit == target_unit:
             return [equiv_value, -equiv_value]
     return []
 
 
-def _matches_derived_delta(number: ExtractedNumber, key_numbers: list[tuple[float, str]]) -> bool:
-    """True if `number` restates the difference of exactly two `key_numbers` entries (D1.1).
+def _value_is_derived_delta(value: float, unit: str, key_numbers: list[tuple[float, str]]) -> bool:
+    """True if `value` (given `unit`) is the difference of exactly two `key_numbers` entries.
 
-    Only ever combines TWO distinct entries by subtraction -- never a sum of
-    more than two terms, a product, or a ratio (BLUEPRINT.md §6.3 D1.1 keeps
-    all three forbidden). `key_numbers` is the note's full key_numbers list
-    (tool-sourced and assumption-sourced together -- D1.1 doesn't
-    distinguish the two the way the plain-restatement passes above do,
-    since either kind of registered value is a legitimate term for a
-    delta). O(n^2) in the number of key_numbers, which is small (single
-    digits to low tens) for every case in this suite.
+    Core of D1.1's derived-delta rule, factored out of `_matches_derived_delta` (Ticket
+    T18) so it can be shared by two callers that need the identical "difference of two
+    same-unit entries, pct/bp conversion allowed" logic against two different kinds of
+    universe: `_matches_derived_delta` below (a *prose* `ExtractedNumber` against the
+    note's full `key_numbers`) and `find_fabricated_claims`'s `_key_number_is_derived_delta`
+    (a *key_numbers claim itself* against the subset of `key_numbers` already confirmed
+    traceable -- see that function's docstring for why the universe differs). Only ever
+    combines TWO distinct entries by subtraction -- never a sum of more than two terms, a
+    product, or a ratio (BLUEPRINT.md §6.3 D1.1 keeps all three forbidden). O(n^2) in the
+    number of key_numbers, which is small (single digits to low tens) for every case in
+    this suite.
     """
-    tolerance = _ROUNDING_TOLERANCE_ABS[number.unit]
+    tolerance = _ROUNDING_TOLERANCE_ABS[unit]
     for i in range(len(key_numbers)):
         value_i, unit_i = key_numbers[i]
         for j in range(i + 1, len(key_numbers)):
             value_j, unit_j = key_numbers[j]
             if unit_i != unit_j:
                 continue
-            for candidate in _delta_candidates(unit_i, value_i, value_j, number.unit):
-                if abs(candidate - number.value) <= tolerance:
+            for candidate in _delta_candidates(unit_i, value_i, value_j, unit):
+                if abs(candidate - value) <= tolerance:
                     return True
     return False
+
+
+def _matches_derived_delta(number: ExtractedNumber, key_numbers: list[tuple[float, str]]) -> bool:
+    """True if `number` restates the difference of exactly two `key_numbers` entries (D1.1).
+
+    `key_numbers` is the note's full key_numbers list (tool-sourced and
+    assumption-sourced together -- D1.1 doesn't distinguish the two the way the plain-
+    restatement passes above do, since either kind of registered value is a legitimate
+    term for a delta). See `_value_is_derived_delta` for the shared matching logic.
+    """
+    return _value_is_derived_delta(number.value, number.unit, key_numbers)
 
 
 def _flatten_numeric_leaves(value: object) -> list[float]:
@@ -465,7 +536,7 @@ def _flatten_numeric_leaves(value: object) -> list[float]:
     a tool result's boolean field (there are none today, but nothing rules one
     out) is not a candidate provenance value. Used only by
     `load_trace_tool_call_numbers` below, on a `tool_call` event's already
-    JSON-decoded `result_summary` dict.
+    JSON-decoded `result_full` (or, for a pre-T18 trace, `result_summary`) dict.
     """
     if isinstance(value, bool):
         return []
@@ -479,18 +550,28 @@ def _flatten_numeric_leaves(value: object) -> list[float]:
 
 
 def load_trace_tool_call_numbers(trace_path: Path) -> list[float]:
-    """Every numeric leaf found in `trace_path`'s `tool_call` events' `result_summary`.
+    """Every numeric leaf found in `trace_path`'s `tool_call` events' real tool output.
 
     D1.2 (Ticket T13): this is the ground truth `find_fabricated_claims` checks
     `note.key_numbers` values against. Reads the JSONL trace `deskagent.tracing.tracer.Tracer`
     wrote during the run (or a hand-built one in a test) directly -- no re-execution, no
     Tracer import, just `json.loads` per line, matching how `evals/run.py`'s own
     `_last_run_end_event`/`_tool_call_names` already read trace files. Deliberately scoped
-    to each `tool_call` event's `result_summary` only, NOT its `args`: an argument is a
-    request the model made, not a number a tool produced, and D1.2's whole point is
-    verifying `key_numbers` values came from a tool's output. A malformed or missing line
-    is skipped, not raised (mirrors `_last_run_end_event`'s blank-line handling) -- one bad
-    line must not crash grading of an otherwise-usable trace file.
+    to each `tool_call` event's result, NOT its `args`: an argument is a request the model
+    made, not a number a tool produced, and D1.2's whole point is verifying `key_numbers`
+    values came from a tool's output. A malformed or missing line is skipped, not raised
+    (mirrors `_last_run_end_event`'s blank-line handling) -- one bad line must not crash
+    grading of an otherwise-usable trace file.
+
+    Reads `result_full` (Ticket T18) when the event has it -- the tool's real,
+    untruncated output -- and falls back to `result_summary` (the `_summarize`-capped
+    copy, list items beyond `tracer._MAX_LIST_ITEMS` replaced by a `"...<N more items>"`
+    string) only for a trace written before T18 added `result_full`, or a hand-built test
+    trace that only sets `result_summary`. This fallback is deliberately silent, not a
+    warning: a pre-T18 trace regraded today should behave exactly as it did before this
+    ticket (same truncation, same false positives on a long list's tail), not start
+    failing to load. See ADR-005's T18 addendum -- `result_full` is what actually closes
+    the "category 2" false-positive family the ADR documented as a known limitation.
     """
     numbers: list[float] = []
     for line in trace_path.read_text().splitlines():
@@ -499,18 +580,22 @@ def load_trace_tool_call_numbers(trace_path: Path) -> list[float]:
         event = json.loads(line)
         if event.get("type") != "tool_call":
             continue
-        numbers.extend(_flatten_numeric_leaves(event.get("result_summary")))
+        result = event["result_full"] if "result_full" in event else event.get("result_summary")
+        numbers.extend(_flatten_numeric_leaves(result))
     return numbers
 
 
 def _claim_matches_trace(value: float, unit: str, trace_numbers: list[float]) -> bool:
     """True if `value` (given `unit`) appears, within tolerance, among `trace_numbers`.
 
-    Same tolerance table and pct/bp conversion as `_matches_any`'s same-unit and
-    pct/bp-equivalence passes -- but `trace_numbers` are untagged plain floats (a
-    tool result field name, e.g. `ca_replication_bp`, encodes its unit in the name,
-    not in a form this function can read back out), so there is no unit filter on
-    the trace side, only on `value`'s own declared unit and its pct/bp opposite.
+    Same tolerance table and ratio/pct/bp conversion as `_matches_any`'s same-unit and
+    unit-equivalence passes (Ticket T19 widened this from pct/bp-only to also cover
+    ratio, e.g. a tool's `shift=0.03` matching a `key_numbers` claim registered as
+    "3.0%" -- see `_unit_equivalents`'s docstring for the conversion table and the
+    coincidence-match risk this widening accepts) -- but `trace_numbers` are untagged
+    plain floats (a tool result field name, e.g. `ca_replication_bp`, encodes its unit
+    in the name, not in a form this function can read back out), so there is no unit
+    filter on the trace side, only on `value`'s own declared unit and its equivalents.
 
     This is deliberately permissive in the direction of NOT accusing a real claim
     (documented in ADR-005): if some unrelated tool_call result happens to contain
@@ -525,14 +610,36 @@ def _claim_matches_trace(value: float, unit: str, trace_numbers: list[float]) ->
     if any(abs(n - value) <= tolerance for n in trace_numbers):
         return True
 
-    equivalent = _pct_bp_equivalent(value, unit)
-    if equivalent is not None:
-        equiv_value, equiv_unit = equivalent
+    for equiv_value, equiv_unit in _unit_equivalents(value, unit):
         equiv_tolerance = _ROUNDING_TOLERANCE_ABS[equiv_unit]
         if any(abs(n - equiv_value) <= equiv_tolerance for n in trace_numbers):
             return True
 
     return False
+
+
+def _directly_traceable_key_numbers(
+    note: DeskNote, trace_numbers: list[float]
+) -> list[tuple[float, str]]:
+    """`key_numbers` values usable as a delta operand for `find_fabricated_claims` (Ticket T18).
+
+    An assumption-sourced claim is included unconditionally -- it's exempt from the trace
+    check by design (a documented desk default with no tool call behind it, not an
+    unverified value), so it's as legitimate a delta operand as D1.1 already treats it at
+    the prose level (`_matches_derived_delta` uses the same "tool-sourced and
+    assumption-sourced together" universe). A non-assumption claim is included only if it
+    is itself directly traceable to a `tool_call` result. This is deliberately conservative:
+    it prevents one fabricated claim from "explaining" another via a coincidental
+    difference (two invented numbers 90 apart would otherwise let each one pass as the
+    other's "delta") -- mirrors D1.1's own two-term-only restriction (BLUEPRINT.md §6.3),
+    just extended to say the two terms must also be real, not merely present in the note.
+    """
+    return [
+        (c.value, c.unit)
+        for c in note.key_numbers
+        if c.source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL
+        or _claim_matches_trace(c.value, c.unit, trace_numbers)
+    ]
 
 
 def find_fabricated_claims(note: DeskNote, trace_numbers: list[float]) -> list[NumberedClaim]:
@@ -541,27 +648,42 @@ def find_fabricated_claims(note: DeskNote, trace_numbers: list[float]) -> list[N
     Skips `source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL` claims -- a documented
     assumed desk default legitimately has no tool call behind it (the same exemption
     `classify_numbers` gives them via `matched_assumption`). Every other claim must
-    have its value traceable to *some* `tool_call` event's `result_summary` in
-    `trace_numbers` (see `load_trace_tool_call_numbers`): this is the check that
-    closes the gap an external audit found -- `classify_numbers` above only ever
-    checks that a *prose* number restates a `key_numbers` entry; it never checked
-    that the `key_numbers` entries themselves are real. A claim that fails this is
-    called "fabricated" rather than "unsupported" (D1/D1.1's term) because it is a
-    strictly worse violation: the model didn't just fail to cite a tool call, it
-    invented a number and dressed it up with a `source_tool_call` that names no real
-    result -- see `grade_provenance`, which fails a case on this independently of
-    D1/D1.1's own pass/fail.
+    have its value traceable to *some* `tool_call` event's real output in `trace_numbers`
+    (see `load_trace_tool_call_numbers`): this is the check that closes the gap an
+    external audit found -- `classify_numbers` above only ever checks that a *prose*
+    number restates a `key_numbers` entry; it never checked that the `key_numbers`
+    entries themselves are real. A claim that fails this is called "fabricated" rather
+    than "unsupported" (D1/D1.1's term) because it is a strictly worse violation: the
+    model didn't just fail to cite a tool call, it invented a number and dressed it up
+    with a `source_tool_call` that names no real result -- see `grade_provenance`, which
+    fails a case on this independently of D1/D1.1's own pass/fail.
+
+    D1.1 derived-delta carve-out (Ticket T18, ADR-005's Limitations #2 category 1): a
+    claim not directly traceable is still NOT fabricated if its value is the difference
+    of exactly two OTHER `key_numbers` entries that are themselves directly traceable (or
+    assumption-sourced) -- see `_directly_traceable_key_numbers`. This mirrors D1.1's
+    prose-level "matched_derived_delta" carve-out at the `key_numbers`-registration level:
+    a claim like "Coupon change (scenario - base)" = -83.35bp, registered alongside real,
+    traceable "Base coupon" / "Scenario coupon" claims 83.35bp apart, is fully accounted
+    for by the trace even though -83.35 itself never appears as a raw tool-output leaf.
+    The two operands must themselves be traceable (not merely present in the note) so this
+    carve-out can't chain two fabricated claims into covering for each other.
     """
-    return [
-        claim
-        for claim in note.key_numbers
-        if claim.source_tool_call != ASSUMPTION_SOURCE_TOOL_CALL
-        and not _claim_matches_trace(claim.value, claim.unit, trace_numbers)
-    ]
+    directly_traceable = _directly_traceable_key_numbers(note, trace_numbers)
+    fabricated = []
+    for claim in note.key_numbers:
+        if claim.source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL:
+            continue
+        if _claim_matches_trace(claim.value, claim.unit, trace_numbers):
+            continue
+        if _value_is_derived_delta(claim.value, claim.unit, directly_traceable):
+            continue
+        fabricated.append(claim)
+    return fabricated
 
 
 def is_supported_by_query(number: ExtractedNumber, case: EvalCase) -> bool:
-    """True if `number` restates a number from `case.query` (pct/bp equivalence included).
+    """True if `number` restates a number from `case.query` (ratio/pct/bp equivalence included).
 
     Public (unlike this module's other matching helpers) because
     `evals.graders.refusal.grade_refusal` (Ticket T10c P6) needs exactly this

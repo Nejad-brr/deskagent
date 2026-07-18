@@ -164,7 +164,8 @@ run routinely.
 
 Five cases (`evals/cases/holdout_*.yaml`) that exist specifically to be **measured once
 and left alone**. Every other case in this suite has, at some point across tickets
-T17–T20, had its `label_match` tightened *after* looking at a live run's actual output —
+T17–T20 and T25, had its `label_match` tightened *after* looking at a live run's actual
+output —
 legitimate case-spec debugging, but it means those 36 cases can no longer tell you
 whether the harness generalizes to a query it hasn't already been fitted to. The holdout
 set is the honest check for that.

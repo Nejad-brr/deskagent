@@ -22,7 +22,17 @@ tags: [risk]
 query: "For the 10-year EUR IRS (EUR 10,000,000 notional), does the parallel DV01 roughly match the sum of the key-rate DV01s across every pillar? Give me both numbers."
 ground_truth:
   numeric:
-    - label_match: "parallel"
+    # T25: "parallel" was ambiguous -- it also matches this same case's own
+    # reconciliation claim, "Difference (sum KR DV01 minus parallel DV01)"
+    # (see evals/scorecards/2026-07-15_final_baseline.md's Known behaviors #2:
+    # numeric FAIL 50%, a label collision, not a wrong answer -- both figures
+    # were correctly computed and reconciled to within 4.70 EUR). Tightened
+    # the same shape as the "sum|total" pattern below: `^`-anchored, with a
+    # negative lookahead excluding both "difference" and "minus" (either word
+    # alone would suffice against this specific label; both are excluded so
+    # the pattern doesn't quietly become ambiguous again if a future run
+    # phrases the reconciliation claim with only one of the two words).
+    - label_match: "^(?!.*\\bdifference\\b)(?!.*\\bminus\\b).*\\bparallel\\b"
       expected: {source: fixture, key: swap_10y_irs_parallel_dv01_eur}
       unit: eur
       tolerance_abs: 50.0

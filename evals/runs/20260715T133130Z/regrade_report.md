@@ -44,7 +44,7 @@ A "ballpark" here could easily be off by 50–100bp or more, which is not useful
 | pricing_implied_correlation_roundtrip | pricing | ok | PASS (100%) | PASS (100%) | FAIL (57%) | n/a | n/a | 0.0269 | 24211 |
 | pricing_steepener_coupon_decomposition_witness | pricing | ok | FAIL (50%) | PASS (100%) | FAIL (84%) | n/a | n/a | 0.1072 | 93851 |
 | pricing_steepener_reference_demo | pricing, core | ok | PASS (100%) | PASS (100%) | FAIL (93%) | n/a | n/a | 0.0634 | 50707 |
-| risk_parallel_vs_sum_key_rate | risk | ok | FAIL (50%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.0353 | 42577 |
+| risk_parallel_vs_sum_key_rate | risk | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.0353 | 42577 |
 | risk_steepener_dv01_full_ladder_2y_negligible | risk | ok | PASS (100%) | PASS (100%) | FAIL (75%) | n/a | n/a | 0.0780 | 77455 |
 | risk_steepener_dv01_sign_and_dominant_pillar | risk, core | ok | PASS (100%) | PASS (100%) | FAIL (69%) | n/a | n/a | 0.0393 | 42572 |
 | risk_swap_dv01_default_pillars_10y_irs | risk, core | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a | 0.0442 | 46465 |
@@ -89,7 +89,7 @@ Would you like me to:
 | holdout | 5 | 65.0% | 100.0% | 27.4% | 100.0% (n=1) | 100.0% (n=2) |
 | lookup | 5 | 100.0% | 100.0% | 28.5% | n/a | n/a |
 | pricing | 5 | 90.0% | 100.0% | 18.7% | n/a | n/a |
-| risk | 5 | 90.0% | 100.0% | 11.2% | n/a | n/a |
+| risk | 5 | 100.0% | 100.0% | 11.2% | n/a | n/a |
 | robustness | 4 | 100.0% | 100.0% | 4.3% | 100.0% (n=1) | 100.0% (n=2) |
 | rv | 5 | 100.0% | 100.0% | 35.2% | n/a | n/a |
 | scenario | 8 | 100.0% | 100.0% | 11.2% | n/a | 100.0% (n=1) |

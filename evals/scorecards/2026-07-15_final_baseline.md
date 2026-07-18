@@ -17,7 +17,10 @@ this is what "the agent" means going forward until a new baseline supersedes it.
   fixed and why):
   - `numeric.py` — T9 (harness), T11 (delta/`ExpectedDeltaOf` grading), T15 (hard-fail on
     ambiguous `label_match`, replacing silent closest-match), T18/T20 (regex-anchor bug
-    fix, case-by-case regex tightening).
+    fix, case-by-case regex tightening), **T25 (this ticket)** — `risk_parallel_vs_sum_key_rate`'s
+    `"parallel"` `label_match` tightened (`^`-anchored, negative lookahead excluding
+    "difference"/"minus") so it no longer collides with that case's own "Difference (sum
+    KR DV01 minus parallel DV01)" reconciliation claim; see Known behaviors below.
   - `trajectory.py` — T9.
   - `provenance.py` — T9, T9c (denoising: exclusions + cross-unit matching), T13/ADR-005
     (D1.2 trace cross-check, catches `fabricated_claim`), T18 (`result_full` trace-
@@ -59,7 +62,7 @@ this is what "the agent" means going forward until a new baseline supersedes it.
 | core | 10 | 100.0% | 100.0% | 19.2% | 0.0% (n=1) | 100.0% (n=2) | $0.0515 | 40,245 ms |
 | lookup | 5 | 100.0% | 100.0% | 28.5% | n/a | n/a | $0.0248 | 19,015 ms |
 | pricing | 5 | 90.0% | 100.0% | 18.7% | n/a | n/a | $0.0582 | 50,465 ms |
-| risk | 5 | 90.0% | 100.0% | 11.2% | n/a | n/a | $0.0449 | 42,577 ms |
+| risk | 5 | 100.0% | 100.0% | 11.2% | n/a | n/a | $0.0449 | 42,577 ms |
 | robustness | 4 | 100.0% | 100.0% | 4.3% | 100.0% (n=1) | 100.0% (n=2) | $0.0408 | 26,628 ms |
 | rv | 5 | 100.0% | 100.0% | 35.2% | n/a | n/a | $0.0372 | 31,974 ms |
 | scenario | 8 | 100.0% | 100.0% | 11.2% | n/a | 100.0% (n=1) | $0.0678 | 35,341 ms |
@@ -91,7 +94,7 @@ Total cost across all 41 cases (this tag table plus the 5-case holdout section b
 | pricing_implied_correlation_roundtrip | pricing | ok | PASS (100%) | PASS (100%) | FAIL (57%) | n/a | n/a |
 | pricing_steepener_coupon_decomposition_witness | pricing | ok | FAIL (50%) | PASS (100%) | FAIL (84%) | n/a | n/a |
 | pricing_steepener_reference_demo | pricing, core | ok | PASS (100%) | PASS (100%) | FAIL (93%) | n/a | n/a |
-| risk_parallel_vs_sum_key_rate | risk | ok | FAIL (50%) | PASS (100%) | PASS (100%) | n/a | n/a |
+| risk_parallel_vs_sum_key_rate | risk | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a |
 | risk_steepener_dv01_full_ladder_2y_negligible | risk | ok | PASS (100%) | PASS (100%) | FAIL (75%) | n/a | n/a |
 | risk_steepener_dv01_sign_and_dominant_pillar | risk, core | ok | PASS (100%) | PASS (100%) | FAIL (69%) | n/a | n/a |
 | risk_swap_dv01_default_pillars_10y_irs | risk, core | ok | PASS (100%) | PASS (100%) | PASS (100%) | n/a | n/a |
@@ -177,39 +180,28 @@ scorecard)
    ticket touches it, by design, since none of T9 through T24 changes what the model
    chooses to register. Fixing it needs a `system_v3.md` and its own eval run
    (CLAUDE.md rule 2), not attempted here.
-2. **A second, smaller open item found while writing this scorecard (not folded into C2,
-   different root cause) — flagged, not fixed, per CLAUDE.md rule 1 (scope discipline):**
-   `risk_parallel_vs_sum_key_rate` still scores numeric FAIL (50%). Root cause checked
-   directly (`evals.run.grade_case`'s detail string, not guessed): the case's `"parallel"`
-   `label_match` ambiguously matches **two** real `key_numbers` claims — `"Parallel DV01
-   (10Y swap, EUR 10mm)"` (the intended claim, 8,865.22 EUR, correct) and `"Difference (sum
-   KR DV01 minus parallel DV01)"` (4.70 EUR, a legitimate but differently-scoped claim that
-   happens to contain the word "parallel" too) — and T15's hard-fail-on-ambiguity rule
-   correctly refuses to guess between them. The tool-level gap this case was written to
-   test (BLUEPRINT.md's key-rate-vs-parallel DV01 reconciliation) is *not* present — the
-   agent's own note correctly computed and stated both figures (`sum_key_rate_dv01_eur`
-   included, per T20) and reconciled them to within 4.70 EUR. This is the exact same
-   *class* of bug T11/T15/T18/T20 already fixed elsewhere (a `label_match` pattern too
-   loose for a case that later grew a similarly-worded neighboring claim) — this specific
-   instance is not yet covered by a negative lookahead. Not fixed in this ticket: T24's
-   scope is the scorecard, not case-spec edits, and per the same holdout-adjacent
-   discipline this repo applies elsewhere, a grader/case-spec correction found via a
-   result should be reported plainly rather than quietly folded in. Flagged as a follow-up:
-   add `(?!.*\bdifference\b)` (or equivalent) to this case's `"parallel"` pattern, the same
-   shape as the existing `"other"` exclusion on its neighboring `"sum|total"` pattern.
-
-Both items above are the full list — every other behavior tracked in earlier scorecards'
+The item above is the full list — every other behavior tracked in earlier scorecards'
 "Known behaviors" sections (trace-truncation D1.2 blind spots, derived-`key_numbers`
 false positives, the regex-anchor bug, the rubric-batch timeout collapsing to a silent
-`0`, and now the rubric grader penalizing a direction-only decline) has a closed ticket
-and a verified fix cited above; none are repeated here as if still open.
+`0`, the rubric grader penalizing a direction-only decline, and — as of T25 — the
+`risk_parallel_vs_sum_key_rate` `"parallel"`/`"Difference (...minus parallel DV01)"`
+label collision flagged in the prior version of this section) has a closed ticket and a
+verified fix cited above; none are repeated here as if still open. T25's fix: the
+`"parallel"` `label_match` is now `^`-anchored with a negative lookahead excluding
+"difference"/"minus", the same shape as the existing `"other"` exclusion on its
+`"sum|total"` sibling pattern in the same case file. Re-graded across every run directory
+that contains this case (`evals/runs/{20260711T143940Z, 20260712T132047Z,
+20260712T183921Z, 20260713T203806Z, 20260715T130232Z, 20260715T133130Z}`): the ambiguity
+only ever existed in this run (`20260715T133130Z`, the only trace where the agent's note
+happened to phrase the reconciliation claim as "Difference (sum KR DV01 minus parallel
+DV01)"); the other five runs' `"parallel"` matches were already unambiguous before and
+after the change, so their persisted `regrade_report.md` files are unchanged. This case's
+numeric grade in this run flips FAIL (50%) → PASS (100%) — the sole number this ticket
+changes in this scorecard, per its own instructions.
 
 ## Next
 
-Two explicit, scoped follow-ups, neither attempted in this ticket:
+One explicit, scoped follow-up, not attempted in this ticket:
 
 1. `system_v3.md` to close C2 (register tool-table figures individually) — needs its own
    eval run to measure the effect, per CLAUDE.md rule 2.
-2. Tighten `risk_parallel_vs_sum_key_rate.yaml`'s `"parallel"` `label_match` pattern with a
-   negative lookahead excluding "difference", mirroring the existing exclusion on its
-   `"sum|total"` sibling pattern in the same case file.

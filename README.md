@@ -192,13 +192,13 @@ Known behaviors worth knowing before you trust an output (full detail in the sco
   derived-value check (`evals/schema.py`'s `ExpectedDeltaOf`, added in Ticket T11) — the
   grader is code, and like any code it has bugs that get found and fixed, tracked the
   same way as agent bugs.
-- Grader/case-spec fragility, not model behavior: `risk_parallel_vs_sum_key_rate` still
-  scores numeric FAIL — the agent computes and states both figures correctly, but the
-  case's own `"parallel"` `label_match` ambiguously matches a second, differently-scoped
-  claim that also contains the word "parallel," which the grader correctly refuses to
-  guess between (T15's ambiguity hard-fail) rather than silently picking one — see the
-  scorecard's "Known behaviors" #2 for the exact detail and the one-line case-spec fix
-  it's flagged for, not yet applied.
+- Grader/case-spec fragility, not model behavior (fixed, Ticket T25): the agent always
+  computed and stated both figures correctly for `risk_parallel_vs_sum_key_rate`, but the
+  case's own `"parallel"` `label_match` used to ambiguously match a second,
+  differently-scoped claim that also contains the word "parallel" — which the grader
+  correctly refused to guess between (T15's ambiguity hard-fail) rather than silently
+  picking one. The `label_match` is now `^`-anchored with a negative lookahead excluding
+  "difference"/"minus"; see the scorecard's "Known behaviors" section for detail.
 
 ## How this was built
 

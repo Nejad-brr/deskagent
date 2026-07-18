@@ -56,24 +56,29 @@ provenance grader checks mechanically rather than trusting the prose.
 
 ## Scorecard headline
 
-From the current baseline (`system_v2`, post-ADR-004 flat tool inputs), 36 cases, Sonnet:
+From the current baseline (`system_v2`, post-ADR-004 flat tool inputs), full 41-case
+portfolio (36 tuned cases + the 5-case holdout set, reported separately — see below),
+Sonnet, graders current through Ticket T24:
 
 | tag | n | numeric acc. | trajectory validity | unsupported-number rate |
 |---|---|---|---|---|
-| adversarial | 3 | 100.0% | 100.0% | 15.0% |
-| core | 11 | 100.0% | 97.5% | 18.3% |
-| lookup | 5 | 100.0% | 100.0% | 16.5% |
-| pricing | 5 | 80.0% | 100.0% | 20.2% |
-| risk | 5 | 90.0% | 100.0% | 23.0% |
-| robustness | 5 | 100.0% | 93.8% | 3.1% |
-| rv | 5 | 100.0% | 100.0% | 38.0% |
-| scenario | 8 | 100.0% | 100.0% | 9.5% |
+| adversarial | 3 | 100.0% | 100.0% | 11.5% |
+| core | 10 | 100.0% | 100.0% | 19.2% |
+| lookup | 5 | 100.0% | 100.0% | 28.5% |
+| pricing | 5 | 90.0% | 100.0% | 18.7% |
+| risk | 5 | 90.0% | 100.0% | 11.2% |
+| robustness | 4 | 100.0% | 100.0% | 4.3% |
+| rv | 5 | 100.0% | 100.0% | 35.2% |
+| scenario | 8 | 100.0% | 100.0% | 11.2% |
 
-Full breakdown, methodology, and per-case detail:
-[`evals/scorecards/2026-07-11_baseline_v2_full.md`](evals/scorecards/2026-07-11_baseline_v2_full.md).
-(Ticket T11 tightened two of that scorecard's numeric-grader false negatives after this
-snapshot was taken — see that file's "Known behaviors" #1/#2 and `evals/schema.py`'s
-`ExpectedDeltaOf` for what changed; the table above is left as the dated baseline it is.)
+The 5-case holdout set (never blended into the table above — see why in the scorecard):
+numeric acc. 65.0%, trajectory validity 100.0%, unsupported-number rate 27.4%, zero
+`fabricated_claim` findings across all 41 cases including holdout.
+
+Full breakdown, methodology, cost/latency, and per-case detail:
+[`evals/scorecards/2026-07-15_final_baseline.md`](evals/scorecards/2026-07-15_final_baseline.md)
+(supersedes `2026-07-11_baseline_v2_full.md`, kept for its historical root-cause record —
+see that file's own superseded-notice header).
 
 **Honest limitation:** the unsupported-number rate — figures the note states in prose or
 markdown tables without a matching `key_numbers` entry — sits at 15-38% across most tags,
@@ -124,7 +129,10 @@ by confidence),
 trace-fabrication gap D1/D1.1 left open), and
 [ADR-006](docs/decisions/ADR-006-rubric-grader-sync-transport.md) (rubric grader defaults
 to the standard API, not the Message Batches API, which measured 7.5+ hours of latency for
-a single request).
+a single request), and
+[ADR-007](docs/decisions/ADR-007-rubric-refusal-direction-not-penalized.md) (rubric grader
+must not penalize a decline for naming a withheld result's direction, found while writing
+the final baseline scorecard).
 
 ## Quickstart
 
@@ -184,10 +192,13 @@ Known behaviors worth knowing before you trust an output (full detail in the sco
   derived-value check (`evals/schema.py`'s `ExpectedDeltaOf`, added in Ticket T11) — the
   grader is code, and like any code it has bugs that get found and fixed, tracked the
   same way as agent bugs.
-- Model behavior, not grader behavior: a case can expose that the model computed
-  everything correctly but never stated a combined figure the query asked for (e.g.
-  `risk_parallel_vs_sum_key_rate` — see the scorecard) — a prompting gap, not a
-  provenance violation.
+- Grader/case-spec fragility, not model behavior: `risk_parallel_vs_sum_key_rate` still
+  scores numeric FAIL — the agent computes and states both figures correctly, but the
+  case's own `"parallel"` `label_match` ambiguously matches a second, differently-scoped
+  claim that also contains the word "parallel," which the grader correctly refuses to
+  guess between (T15's ambiguity hard-fail) rather than silently picking one — see the
+  scorecard's "Known behaviors" #2 for the exact detail and the one-line case-spec fix
+  it's flagged for, not yet applied.
 
 ## How this was built
 

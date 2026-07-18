@@ -1,5 +1,19 @@
 # Scorecard — baseline v2, full portfolio (Ticket T10d, regenerated T20)
 
+> **Superseded, Ticket T24: no longer the current baseline.** The "official baseline"
+> claim below (and the `sum_key_rate_dv01_eur`/T20 tool-registry snapshot it names) is
+> historical — the current one is
+> [`2026-07-15_final_baseline.md`](2026-07-15_final_baseline.md), the full 41-case
+> portfolio (this file's 36, plus the 5-case holdout set T21 added afterward), regraded
+> with every grader ticket through T24. This is **not** a correction: re-running
+> `python -m evals.run --regrade evals/runs/20260711T143940Z` and
+> `--regrade evals/runs/20260712T132047Z` against the current graders (checked directly
+> while writing T24's scorecard) reproduces the numbers below byte-for-byte — nothing
+> here was invalidated by a grader fix. It is superseded only because a newer, larger,
+> more current baseline now exists and this file's self-description as "official" would
+> otherwise mislead a reader into treating it as current. Kept, not deleted: the
+> root-cause validation below (ADR-004) is still the historical record of that fix.
+
 **This is the official baseline scorecard for the repo.** `system_v2.md`, the current
 tool registry (post-ADR-004 flat inputs, post-T20 `sum_key_rate_dv01_eur`), and the
 current grader set — this is what "the agent" means going forward until a new baseline

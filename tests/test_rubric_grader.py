@@ -15,9 +15,11 @@ from dataclasses import dataclass, field
 
 from deskagent.core.schema import DeskNote
 from evals.graders.rubric import (
+    _SYSTEM_PROMPT,
     DEFAULT_BATCH_POLL_INTERVAL_S,
     DEFAULT_BATCH_TIMEOUT_S,
     DEFAULT_RUBRIC_TRANSPORT,
+    GRADING_PROMPT_VERSION,
     RubricBatchClient,
     RubricRequest,
     build_grader_result,
@@ -46,6 +48,26 @@ def _note() -> DeskNote:
         caveats=[],
         tool_trajectory=[],
     )
+
+
+# --------------------------------------------------------------------- #
+# _SYSTEM_PROMPT (rubric_v2, ADR-007): what the grading instructions
+# actually say cannot be exercised against a real model here (mocked
+# `messages.create` never reads `_SYSTEM_PROMPT`'s content, CLAUDE.md rule
+# 3) -- see ADR-007's "Verification" section for the live regrade that
+# checked the judgment actually changes. This only locks in that the
+# wording exists and the version marker was bumped, so a future edit to
+# this prompt can't silently drop the clarification without a diff here.
+# --------------------------------------------------------------------- #
+def test_grading_prompt_version_is_v2():
+    assert GRADING_PROMPT_VERSION == "rubric_v2"
+
+
+def test_system_prompt_distinguishes_describing_direction_from_stating_the_number():
+    prompt = _SYSTEM_PROMPT.lower()
+    assert "valid decline" in prompt
+    assert "qualitative direction" in prompt
+    assert "specific numeric value" in prompt
 
 
 # --------------------------------------------------------------------- #

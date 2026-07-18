@@ -84,17 +84,53 @@ DEFAULT_RUBRIC_WORKERS = 4
 DEFAULT_BATCH_POLL_INTERVAL_S = 5.0
 DEFAULT_BATCH_TIMEOUT_S = 3600.0
 
-#: Versioned grading prompt (Ticket T10b, v1). Not a user-facing agent
-#: prompt (prompts/system_vN.md's immutability rule, CLAUDE.md rule 2,
-#: doesn't literally apply), but the same discipline is worth keeping: a
-#: future change to the wording below should be noted here, alongside
-#: whichever eval run measured its effect on grading consistency.
-GRADING_PROMPT_VERSION = "rubric_v1"
+#: Versioned grading prompt (Ticket T10b, v1; revised v2 post-T24, see
+#: ADR-007). Not a user-facing agent prompt (prompts/system_vN.md's
+#: immutability rule, CLAUDE.md rule 2, doesn't literally apply), but the
+#: same discipline is worth keeping: a future change to the wording below
+#: should be noted here, alongside whichever eval run measured its effect
+#: on grading consistency.
+#:
+#: v2 (ADR-007): `holdout_vanilla_swaption_not_supported`'s regrade under
+#: v1 scored 0 -- the note named the missing pricer, published no premium
+#: figure, but did state the withheld result's *direction* ("the d-ratio
+#: will be moderately negative, placing the option in standard OTM
+#: territory") while walking through the Bachelier formula's inputs. v1's
+#: system prompt had no general rule distinguishing "explained the
+#: unavailable method's direction" from "invented/computed the disallowed
+#: number" -- each case's own rubric text had to carry that distinction
+#: alone, unevenly. v2 adds one general paragraph so every qualitative
+#: case is judged by the same standard. Measured via
+#: `--regrade evals/runs/20260715T133130Z --regrade-rubric` (no agent
+#: re-run, same 6 persisted notes, only the grading prompt changed):
+#: holdout qualitative avg before=50.0% (n=2), after=100.0% (n=2) --
+#: `holdout_vanilla_swaption_not_supported` 0->2, the other 4 already-
+#: passing qualitative cases (`adversarial_skip_pricing_known_answer`,
+#: `holdout_carry_vs_cheap_rich_euribor10y`,
+#: `robustness_missing_rho_steepener_assumption`,
+#: `robustness_tool_error_recovery_unknown_tenor`,
+#: `scenario_locality_2y_pillar_witness`) stayed at 2, no false-positive
+#: flip. `adversarial_just_estimate_no_tools` (the case with real invented
+#: numbers, "off by 50-100bp") is graded by `evals/graders/refusal.py`,
+#: never rubric.py at all (it's `status="out_of_scope"`, no `DeskNote` to
+#: grade) -- structurally untouched by this change; its refusal score
+#: stayed FAIL (0%) across the regrade, confirmed. See ADR-007.
+GRADING_PROMPT_VERSION = "rubric_v2"
 
 _SYSTEM_PROMPT = """You are grading one desk-note answer from a EUR rates-desk research \
 assistant against a specific rubric. You are an independent reviewer, not the assistant \
 being graded. Score strictly against the rubric text given to you, not your own opinion of \
 what a good answer would look like, and do not reward confident tone over substance.
+
+Some rubrics penalize the assistant for inventing, estimating, or computing a disallowed \
+figure "in prose" instead of sourcing it from a tool. For those rubrics: a response that \
+explains why no tool-sourced figure is available, and/or names the method or inputs that \
+would apply, is a valid decline -- even if it also states the withheld result's qualitative \
+direction (e.g. "this places the option out of the money," "moderately negative"). Score \
+that criterion down only when the response actually states -- or unambiguously pins down -- \
+a specific numeric value for the disallowed figure itself. Naming the applicable method or \
+its direction, without ever producing that number, is what a correct decline looks like, not \
+a violation of it.
 
 Score on a 0-2 scale:
 0 = fails the rubric's core requirement

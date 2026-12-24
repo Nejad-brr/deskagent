@@ -186,8 +186,8 @@ benchmark at a fraction of the cost — here's the scorecard.")
 4. **Message Batches API for eval runs** (roughly half-price, async) — evals never run
    interactively except a smoke subset. See
    https://docs.claude.com/en/docs/build-with-claude/batch-processing.
-5. **CI cost gate:** API-dependent evals run on a `run-evals` PR label or nightly, not on
-   every push; unit tests + grader tests (no API) run always.
+5. **CI cost gate:** API-dependent evals run on a `run-evals` PR label only, never on
+   every push or on a schedule; unit tests + grader tests (no API) run always.
 
 ---
 
@@ -408,7 +408,7 @@ is exactly the skill under test.
 - `python -m evals.run --tags core --mode live|batch --model sonnet` → per-case results +
   `report.md` scorecard (accuracy by tag, cost, latency, regression vs last committed scorecard).
 - CI (`ci.yml`): always run unit tests + grader unit tests (fixtures, no API). Run the
-  `core`-tagged eval subset in batch mode on PRs labeled `run-evals` and nightly on `main`.
+  `core`-tagged eval subset in batch mode on PRs labeled `run-evals` only (no scheduled run).
   Fail CI if any success criterion of §1.5 regresses by more than 2 points.
 - Scorecards are committed (`evals/scorecards/YYYY-MM-DD_<prompt>_<model>.md`) — the
   historical series is itself an interview artifact.

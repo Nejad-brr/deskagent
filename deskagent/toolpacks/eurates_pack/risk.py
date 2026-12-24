@@ -19,7 +19,7 @@ import time
 from datetime import date
 from typing import Annotated, Literal
 
-from eurates.cms.spread import SmileMarginal, capped_floored_spread_coupon
+from eurates.cms.spread import capped_floored_spread_coupon
 from eurates.curves.bootstrap import BootstrapError
 from eurates.curves.market import build_eur_market
 from eurates.instruments.linear import make_irs, make_ois
@@ -27,7 +27,7 @@ from eurates.risk.delta import parallel_dv01
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from deskagent.registry.base import Tool, ToolError
-from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2
+from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2, _cms_marginals
 from deskagent.toolpacks.eurates_pack.scenario import _INTERPOLATION, _apply_shift, _rebuild_cube
 from deskagent.toolpacks.eurates_pack.session import (
     CurveShift,
@@ -294,9 +294,8 @@ def _reprice_steepener_coupon_pct(
         irs_quotes=irs,
     )
 
-    p30, p2, cms30, cms2 = _cms30_cms2(tmp_handles, session.valuation_date, spec.expiry)
-    m30 = SmileMarginal(p30, mean=cms30)
-    m2 = SmileMarginal(p2, mean=cms2)
+    p30, p2, _cms30, _cms2 = _cms30_cms2(tmp_handles, session.valuation_date, spec.expiry)
+    m30, m2 = _cms_marginals(p30, p2)
     coupon = capped_floored_spread_coupon(
         m30,
         m2,

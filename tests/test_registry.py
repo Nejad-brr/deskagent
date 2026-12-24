@@ -1,6 +1,8 @@
 """Offline unit tests for deskagent.registry (CLAUDE.md rule 3: no API calls here)."""
 
-from deskagent.registry.base import ToolError
+from pydantic import BaseModel
+
+from deskagent.registry.base import Tool, ToolError
 from deskagent.registry.registry import ToolRegistry
 from tests.dummy_tool import DummyEcho
 
@@ -57,3 +59,28 @@ def test_dispatch_unknown_tool_returns_tool_error():
 
     assert isinstance(result, ToolError)
     assert result.code == "UNKNOWN_TOOL"
+
+
+def test_dispatch_turns_a_crashing_tool_into_a_tool_error():
+    class Crashing(Tool):
+        """Always raises."""
+
+        name = "crashing"
+        description = "Always raises."
+
+        class Input(BaseModel):
+            pass
+
+        class Output(BaseModel):
+            pass
+
+        def run(self, input):
+            raise ZeroDivisionError("boom")
+
+    registry = ToolRegistry()
+    registry.register(Crashing())
+    result = registry.dispatch("crashing", {})
+    assert isinstance(result, ToolError)
+    assert result.code == "INTERNAL"
+    assert "ZeroDivisionError" in result.message
+    assert result.hint

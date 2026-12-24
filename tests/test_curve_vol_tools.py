@@ -348,3 +348,14 @@ def test_get_smile_bad_expiry_is_validation_error(session):
 
     assert isinstance(result, ToolError)
     assert result.code == "VALIDATION"
+
+
+@pytest.mark.parametrize(
+    "overrides", [{"expiry": "20Y"}, {"tenor": "40Y"}, {"strikes_offset_bp": [-600.0]}]
+)
+def test_get_smile_refuses_points_without_a_smile(session, overrides):
+    registry, _store, session_id = session
+    args = {"session_id": session_id, "expiry": "5Y", "tenor": "30Y"} | overrides
+    result = registry.dispatch("get_smile", args)
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"

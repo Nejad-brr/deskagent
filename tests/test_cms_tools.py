@@ -138,8 +138,8 @@ def test_price_cms_spread_option_copula_matches_direct_eurates_call(session):
 
     assert isinstance(result, PriceCmsSpreadOption.Output)
     p30, p2, cms30, cms2 = _expected_cms30_cms2(store, session_id, "5Y")
-    m30 = SmileMarginal(p30, mean=cms30)
-    m2 = SmileMarginal(p2, mean=cms2)
+    m30 = SmileMarginal(p30, AnnuityMapping(30, 1.0))
+    m2 = SmileMarginal(p2, AnnuityMapping(2, 1.0))
     expected_premium = spread_option_copula(m30, m2, 0.75, strike=0.0)
 
     assert result.premium_bp / 1e4 == pytest.approx(expected_premium, abs=TOL)
@@ -237,8 +237,8 @@ def test_price_steepener_coupon_matches_example_at_rho_075(session):
 
     assert isinstance(result, PriceSteepenerCoupon.Output)
     p30, p2, cms30, cms2 = _expected_cms30_cms2(store, session_id, "5Y")
-    m30 = SmileMarginal(p30, mean=cms30)
-    m2 = SmileMarginal(p2, mean=cms2)
+    m30 = SmileMarginal(p30, AnnuityMapping(30, 1.0))
+    m2 = SmileMarginal(p2, AnnuityMapping(2, 1.0))
     expected_coupon = capped_floored_spread_coupon(
         m30, m2, rho=0.75, leverage=4.0, floor=0.0, cap=0.06
     )
@@ -357,5 +357,66 @@ def test_solve_implied_correlation_bad_expiry_is_validation_error(session):
         },
     )
 
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+
+
+# ---------------------------------------------------------------------------
+# refusing to quote rather than returning a wrong number (eurates 0.2.0)
+# ---------------------------------------------------------------------------
+
+
+def _steepener_args(session_id, **overrides):
+    return {
+        "session_id": session_id,
+        "expiry": "5Y",
+        "leverage": 4.0,
+        "floor_pct": 0.0,
+        "cap_pct": 6.0,
+        "rho": 0.75,
+    } | overrides
+
+
+def test_reference_steepener_price_is_pinned(session):
+    """2.446% under eurates 0.1.0, whose copula marginals contradicted its CMS caplets."""
+    registry, _store, session_id = session
+    result = registry.dispatch("price_steepener_coupon", _steepener_args(session_id))
+    assert result.expected_coupon_pct == pytest.approx(2.270, abs=0.002)
+
+
+@pytest.mark.parametrize("expiry", ["0Y", "1M", "15Y", "60Y"])
+def test_steepener_outside_the_calibrated_cube_is_refused(session, expiry):
+    registry, _store, session_id = session
+    result = registry.dispatch("price_steepener_coupon", _steepener_args(session_id, expiry=expiry))
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+    assert "never extrapolated" in result.hint
+
+
+@pytest.mark.parametrize(
+    "terms", [{"leverage": 0.0}, {"leverage": -2.0}, {"floor_pct": 6.0, "cap_pct": 0.0}]
+)
+def test_meaningless_steepener_terms_are_refused(session, terms):
+    registry, _store, session_id = session
+    result = registry.dispatch("price_steepener_coupon", _steepener_args(session_id, **terms))
+    assert isinstance(result, ToolError)
+    assert result.code == "VALIDATION"
+    assert "leverage must be > 0" in result.hint
+
+
+def test_cms_forward_off_node_uses_the_curve_forward(session):
+    registry, _store, session_id = session
+    args = {"session_id": session_id, "expiry": "3Y", "tenor": "15Y"}
+    cms = registry.dispatch("compute_cms_forward", args | {"payment_delay_years": 1.0})
+    fwd = registry.dispatch("get_forward_swap_rate", args)
+    assert cms.swap_forward_pct == pytest.approx(fwd.forward_pct, abs=1e-9)
+
+
+def test_cms_forward_outside_the_cube_is_refused(session):
+    registry, _store, session_id = session
+    result = registry.dispatch(
+        "compute_cms_forward",
+        {"session_id": session_id, "expiry": "5Y", "tenor": "60Y", "payment_delay_years": 1.0},
+    )
     assert isinstance(result, ToolError)
     assert result.code == "VALIDATION"

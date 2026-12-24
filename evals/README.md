@@ -155,7 +155,7 @@ number found, with context.
 
 `lookup`, `pricing`, `scenario`, `risk`, `rv`, `robustness`, `adversarial` group cases
 by BLUEPRINT.md §6.2's portfolio. `core` marks the ~11-case representative subset CI
-runs on a labeled PR or nightly on `main` — small enough to run in a few minutes,
+runs on a labeled PR — small enough to run in a few minutes,
 spanning every tag including one qualitative (rubric-graded) case. `holdout` is a
 separate 5-case set — see below; it is never included in `core` and is not meant to be
 run routinely.
@@ -224,8 +224,8 @@ already-collected notes, same spirit as `--regrade` itself.
 - **offline** — `ruff check`, `ruff format --check`, `pytest -q`. Runs on every push/PR,
   no secrets needed.
 - **evals** — `python -m evals.run --tags core --mode batch`, gated on a PR labeled
-  `run-evals` or the nightly schedule on `main`. Requires the `ANTHROPIC_API_KEY` repo
-  secret; the nightly trigger skips (does not fail) if the secret isn't configured.
+  `run-evals` (never on a schedule). Requires the `ANTHROPIC_API_KEY` repo
+  secret; the job skips (does not fail) if the secret isn't configured.
   Fails if the core subset's numeric accuracy or trajectory validity drops below 90%
   (`evals/ci_gate.py`); uploads `report.md` as a build artifact either way.
 

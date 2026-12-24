@@ -8,14 +8,9 @@ on:
     # (opened/synchronize/reopened) does NOT fire when a label is added to an
     # already-open PR, and the evals job below gates on the "run-evals" label.
     types: [opened, synchronize, reopened, labeled]
-  schedule:
-    # Nightly core-eval run on main, 03:00 UTC (BLUEPRINT.md §6.4). Skips
-    # gracefully (see the evals job's "Check secret" step) if
-    # ANTHROPIC_API_KEY isn't configured as a repo secret.
-    - cron: "0 3 * * *"
 
 jobs:
-  # Always runs, on every push/PR/schedule trigger, no secrets required
+  # Always runs, on every push/PR trigger, no secrets required
   # (CLAUDE.md rule 3: offline tests only). This is the gate every change
   # must pass.
   offline:
@@ -41,16 +36,14 @@ jobs:
         run: pytest -q
 
   # Runs the `core`-tagged eval subset (BLUEPRINT.md §6.4) against the real
-  # Anthropic API. Gated to two triggers only -- a PR labeled "run-evals", or
-  # the nightly schedule on main -- never a plain push/PR, since these calls
-  # cost real money (BLUEPRINT.md §3.4 point 5 / CLAUDE.md rule 10).
+  # Anthropic API. Gated to one trigger only -- a PR labeled "run-evals" --
+  # never a plain push/PR and never on a schedule, since these calls cost
+  # real money (BLUEPRINT.md §3.4 point 5 / CLAUDE.md rule 10).
   evals:
     name: evals (core subset)
     runs-on: ubuntu-latest
     needs: offline
-    if: |
-      (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-evals'))
-      || (github.event_name == 'schedule' && github.ref == 'refs/heads/main')
+    if: github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'run-evals')
     steps:
       - uses: actions/checkout@v4
 
@@ -74,8 +67,8 @@ jobs:
         if: steps.secret_check.outputs.has_key == 'false'
         run: |
           echo "::notice::ANTHROPIC_API_KEY is not set as a repo secret -- skipping the eval run. \
-          This is expected on forks or before the secret is configured; the nightly schedule \
-          trigger must not fail CI just because the secret is absent."
+          This is expected on forks or before the secret is configured; CI must not \
+          fail just because the secret is absent."
 
       - name: Rebuild fixtures
         if: steps.secret_check.outputs.has_key == 'true'

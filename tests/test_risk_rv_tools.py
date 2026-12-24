@@ -404,7 +404,7 @@ def test_steepener_key_rate_dv01_default_pillars_is_the_coarse_desk_subset(
         (curve, tenor) for curve in ("estr", "euribor6m") for tenor in DEFAULT_PILLAR_TENORS
     }
     # parallel_dv01_eur is unaffected by pillars: same full-ladder number as pillars=['ALL']
-    assert steepener_dv01_default.parallel_dv01_eur == pytest.approx(-82.59, abs=0.5)
+    assert steepener_dv01_default.parallel_dv01_eur == pytest.approx(-48.32, abs=0.5)
 
 
 @pytest.mark.slow

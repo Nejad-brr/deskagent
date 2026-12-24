@@ -9,6 +9,7 @@ import time
 import numpy as np
 from eurates.conventions.schedule import parse_tenor
 from eurates.instruments.swaption import make_swaption
+from eurates.vol.cube import OutsideCalibratedDomain
 from pydantic import BaseModel, ConfigDict, Field
 
 from deskagent.registry.base import Tool, ToolError
@@ -127,7 +128,16 @@ class GetSmile(Tool):
             )
 
         expiry_years = swpt.expiry_time(handles.estr_curve)
-        params = cube.params_at(expiry_years, tenor_years)
+        forward = swpt.forward(handles.euribor_curve, handles.estr_curve)
+        try:
+            params = cube.params_at(expiry_years, tenor_years, forward)
+        except OutsideCalibratedDomain as exc:
+            return ToolError(
+                code="VALIDATION",
+                message=f"no smile at {input.expiry}x{input.tenor}: {exc}",
+                hint="the vol cube covers expiries 3M-10Y and tenors 1Y-30Y and is never "
+                "extrapolated; pick a point inside that range",
+            )
         interpolated = not (
             np.any(np.isclose(cube.expiries, expiry_years, atol=_GRID_TOLERANCE))
             and np.any(np.isclose(cube.tenors, tenor_years, atol=_GRID_TOLERANCE))
@@ -136,7 +146,14 @@ class GetSmile(Tool):
         strikes = []
         for offset_bp in input.strikes_offset_bp or []:
             strike = params.forward + offset_bp / 1e4
-            vol = cube.vol(expiry_years, tenor_years, strike)
+            if strike <= -params.shift:
+                return ToolError(
+                    code="VALIDATION",
+                    message=f"strike offset {offset_bp}bp is below the smile's lower bound",
+                    hint=f"strikes must stay above {-params.shift * 100:.2f}% "
+                    f"(forward is {params.forward * 100:.3f}%)",
+                )
+            vol = params.vol(strike)
             strikes.append(
                 GetSmile.StrikeVol(
                     strike_offset_bp=offset_bp,

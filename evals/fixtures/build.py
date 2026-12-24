@@ -57,7 +57,7 @@ from eurates.rv.carry import carry_rolldown
 from eurates.rv.nss import fit_nss
 from eurates.vol.calibration import SABRParams
 
-from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2
+from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2, _cms_marginals
 from deskagent.toolpacks.eurates_pack.scenario import _INTERPOLATION, _apply_shift, _rebuild_cube
 from deskagent.toolpacks.eurates_pack.session import CurveShift, SessionHandles
 
@@ -162,9 +162,8 @@ def _steepener_coupon_pct_on(
         depo_quotes={},
         irs_quotes={},
     )
-    p30, p2, cms30, cms2 = _cms30_cms2(handles, _VAL_DATE, expiry)
-    m30 = SmileMarginal(p30, mean=cms30)
-    m2 = SmileMarginal(p2, mean=cms2)
+    p30, p2, _cms30, _cms2 = _cms30_cms2(handles, _VAL_DATE, expiry)
+    m30, m2 = _cms_marginals(p30, p2)
     coupon = capped_floored_spread_coupon(
         m30, m2, rho=rho, leverage=leverage, floor=floor_pct / 100, cap=cap_pct / 100
     )
@@ -258,8 +257,8 @@ def build_fixtures() -> dict[str, float]:
     values["cms_forward_5y2y_cms_rate_pct"] = cms2_pct
 
     cms30, cms2 = cms30_pct / 100, cms2_pct / 100
-    m30 = SmileMarginal(p30, mean=cms30)
-    m2 = SmileMarginal(p2, mean=cms2)
+    m30 = SmileMarginal(p30, AnnuityMapping(30, _STEEPENER_PAYMENT_DELAY_YEARS))
+    m2 = SmileMarginal(p2, AnnuityMapping(2, _STEEPENER_PAYMENT_DELAY_YEARS))
 
     # --- spread option premiums, both methods (pricing cases) -----------------
     premium_normal_rho60 = spread_option_normal(

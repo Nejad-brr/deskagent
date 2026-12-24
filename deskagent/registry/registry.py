@@ -4,9 +4,13 @@ This module is domain-agnostic: it dispatches to whatever Tool instances are
 registered, without knowing about eurates or any specific toolpack.
 """
 
+import logging
+
 from pydantic import BaseModel, ValidationError
 
 from deskagent.registry.base import Tool, ToolError
+
+_LOG = logging.getLogger(__name__)
 
 
 class ToolRegistry:
@@ -41,7 +45,8 @@ class ToolRegistry:
 
         Returns the tool's Output on success. Returns a ToolError with
         code="UNKNOWN_TOOL" if `name` isn't registered, or code="VALIDATION" if
-        `args` fails to parse against the tool's Input model. Never raises.
+        `args` fails to parse against the tool's Input model, or code="INTERNAL" if
+        the tool itself raised (the traceback is logged). Never raises.
         """
         tool = self._tools.get(name)
         if tool is None:
@@ -59,7 +64,16 @@ class ToolRegistry:
                 message=str(exc),
                 hint="fix the reported fields and retry the tool call",
             )
-        return tool.run(validated_input)
+        try:
+            return tool.run(validated_input)
+        except Exception as exc:  # last line of defence: CLAUDE.md rule 6
+            _LOG.exception("tool %s failed on %s", name, args)
+            return ToolError(
+                code="INTERNAL",
+                message=f"{name} failed: {type(exc).__name__}: {exc}",
+                hint="no result was produced: check the inputs are economically meaningful and "
+                "retry once with different ones, otherwise report the failure to the user",
+            )
 
     def export_schemas(self) -> list[dict]:
         """Return every registered tool's Anthropic tool schema, in registration order.

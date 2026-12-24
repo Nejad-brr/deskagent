@@ -28,6 +28,7 @@ from eurates.cms.spread import (
 )
 from eurates.instruments.swaption import make_swaption
 from eurates.vol.calibration import SABRParams
+from eurates.vol.cube import OutsideCalibratedDomain
 from pydantic import BaseModel, ConfigDict, Field
 
 from deskagent.registry.base import Tool, ToolError
@@ -37,6 +38,8 @@ from deskagent.toolpacks.eurates_pack.vol import _tenor_to_years
 _CMS30_TENOR_YEARS = 30.0
 _CMS2_TENOR_YEARS = 2.0
 _STEEPENER_PAYMENT_DELAY_YEARS = 1.0
+_MAP30 = AnnuityMapping(n_payments=30, payment_delay=_STEEPENER_PAYMENT_DELAY_YEARS)
+_MAP2 = AnnuityMapping(n_payments=2, payment_delay=_STEEPENER_PAYMENT_DELAY_YEARS)
 
 
 def _cms30_cms2(
@@ -53,13 +56,33 @@ def _cms30_cms2(
     """
     swpt = make_swaption(valuation_date, expiry, "30Y", strike=0.0)
     expiry_years = swpt.expiry_time(handles.estr_curve)
-    p30 = handles.cube.params_at(expiry_years, _CMS30_TENOR_YEARS)
-    p2 = handles.cube.params_at(expiry_years, _CMS2_TENOR_YEARS)
-    map30 = AnnuityMapping(n_payments=30, payment_delay=_STEEPENER_PAYMENT_DELAY_YEARS)
-    map2 = AnnuityMapping(n_payments=2, payment_delay=_STEEPENER_PAYMENT_DELAY_YEARS)
-    cms30 = cms_rate(p30, map30)
-    cms2 = cms_rate(p2, map2)
-    return p30, p2, cms30, cms2
+    swpt2 = make_swaption(valuation_date, expiry, "2Y", strike=0.0)
+    fwd30 = swpt.forward(handles.euribor_curve, handles.estr_curve)
+    fwd2 = swpt2.forward(handles.euribor_curve, handles.estr_curve)
+    p30 = handles.cube.params_at(expiry_years, _CMS30_TENOR_YEARS, fwd30)
+    p2 = handles.cube.params_at(expiry_years, _CMS2_TENOR_YEARS, fwd2)
+    return p30, p2, cms_rate(p30, _MAP30), cms_rate(p2, _MAP2)
+
+
+def _cms_marginals(p30: SABRParams, p2: SABRParams) -> tuple[SmileMarginal, SmileMarginal]:
+    """CMS30/CMS2 laws under the payment measure, the inputs of the copula pricer."""
+    return SmileMarginal(p30, _MAP30), SmileMarginal(p2, _MAP2)
+
+
+def _expiry_error(expiry: str, exc: ValueError) -> ToolError:
+    """Tell an expiry the vol cube cannot price apart from one that doesn't parse."""
+    if isinstance(exc, OutsideCalibratedDomain):
+        return ToolError(
+            code="VALIDATION",
+            message=f"expiry {expiry!r} cannot be priced: {exc}",
+            hint="the vol cube is calibrated from 3M to 10Y expiry and is never extrapolated; "
+            "use an expiry in that range and tell the user the requested one has no quote",
+        )
+    return ToolError(
+        code="VALIDATION",
+        message=f"invalid expiry {expiry!r}: {exc}",
+        hint="expiry must look like '5Y', '18M', '30Y'",
+    )
 
 
 class ComputeCmsForward(Tool):
@@ -162,7 +185,16 @@ class ComputeCmsForward(Tool):
             )
 
         expiry_years = swpt.expiry_time(handles.estr_curve)
-        params = handles.cube.params_at(expiry_years, tenor_years)
+        forward = swpt.forward(handles.euribor_curve, handles.estr_curve)
+        try:
+            params = handles.cube.params_at(expiry_years, tenor_years, forward)
+        except OutsideCalibratedDomain as exc:
+            return ToolError(
+                code="VALIDATION",
+                message=f"{input.expiry}x{input.tenor} cannot be priced: {exc}",
+                hint="the vol cube covers expiries 3M-10Y and tenors 1Y-30Y and is never "
+                "extrapolated; get_forward_swap_rate still gives the unadjusted forward",
+            )
         mapping = AnnuityMapping(n_payments=n_payments, payment_delay=input.payment_delay_years)
 
         ca_replication = convexity_adjustment(params, mapping)
@@ -259,16 +291,11 @@ class PriceCmsSpreadOption(Tool):
         try:
             p30, p2, cms30, cms2 = _cms30_cms2(handles, session.valuation_date, input.expiry)
         except ValueError as exc:
-            return ToolError(
-                code="VALIDATION",
-                message=f"invalid expiry {input.expiry!r}: {exc}",
-                hint="expiry must look like '5Y', '18M', '30Y'",
-            )
+            return _expiry_error(input.expiry, exc)
 
         strike = input.strike_pct / 100
         if input.method == "copula":
-            m30 = SmileMarginal(p30, mean=cms30)
-            m2 = SmileMarginal(p2, mean=cms2)
+            m30, m2 = _cms_marginals(p30, p2)
             premium = spread_option_copula(m30, m2, input.rho, strike)
         else:
             expiry_years = p30.expiry
@@ -366,22 +393,24 @@ class PriceSteepenerCoupon(Tool):
         try:
             p30, p2, cms30, cms2 = _cms30_cms2(handles, session.valuation_date, input.expiry)
         except ValueError as exc:
+            return _expiry_error(input.expiry, exc)
+
+        m30, m2 = _cms_marginals(p30, p2)
+        try:
+            coupon = capped_floored_spread_coupon(
+                m30,
+                m2,
+                rho=input.rho,
+                leverage=input.leverage,
+                floor=input.floor_pct / 100,
+                cap=input.cap_pct / 100,
+            )
+        except ValueError as exc:
             return ToolError(
                 code="VALIDATION",
-                message=f"invalid expiry {input.expiry!r}: {exc}",
-                hint="expiry must look like '5Y', '18M', '30Y'",
+                message=f"meaningless steepener terms: {exc}",
+                hint="leverage must be > 0 and floor_pct must not exceed cap_pct",
             )
-
-        m30 = SmileMarginal(p30, mean=cms30)
-        m2 = SmileMarginal(p2, mean=cms2)
-        coupon = capped_floored_spread_coupon(
-            m30,
-            m2,
-            rho=input.rho,
-            leverage=input.leverage,
-            floor=input.floor_pct / 100,
-            cap=input.cap_pct / 100,
-        )
 
         return PriceSteepenerCoupon.Output(
             session_id=input.session_id,
@@ -469,14 +498,9 @@ class SolveImpliedCorrelation(Tool):
         try:
             p30, p2, cms30, cms2 = _cms30_cms2(handles, session.valuation_date, input.expiry)
         except ValueError as exc:
-            return ToolError(
-                code="VALIDATION",
-                message=f"invalid expiry {input.expiry!r}: {exc}",
-                hint="expiry must look like '5Y', '18M', '30Y'",
-            )
+            return _expiry_error(input.expiry, exc)
 
-        m30 = SmileMarginal(p30, mean=cms30)
-        m2 = SmileMarginal(p2, mean=cms2)
+        m30, m2 = _cms_marginals(p30, p2)
         target = input.market_premium_bp / 1e4
         strike = input.strike_pct / 100
 

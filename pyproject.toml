@@ -15,11 +15,11 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
 ]
 dependencies = [
-    "anthropic",
+    "anthropic>=0.116,<1",
     "pydantic>=2",
     "typer",
     "rich",
-    "eurates @ git+https://github.com/Nejad-brr/eurates.git@v0.1.0",
+    "eurates @ git+https://github.com/Nejad-brr/eurates.git@v0.2.0",
 ]
 
 [project.optional-dependencies]
@@ -38,6 +38,8 @@ include = ["deskagent*"]
 
 [tool.ruff]
 line-length = 100
+# Recent ruff versions also format Markdown; the docs are not ours to reflow.
+extend-exclude = ["*.md"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]

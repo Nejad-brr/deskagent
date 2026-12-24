@@ -50,6 +50,10 @@ Excerpt of the resulting note:
 > With ρ=0.75, 4x leverage, 0% floor, 6% cap, the Gaussian copula pricer returns an
 > expected coupon of **2.446%**.
 
+> **Superseded figure.** This run used `eurates` 0.1.0, which overpriced the steepener:
+> the same case is **2.27%** with 0.2.0. The committed scorecards predate the fix too and
+> are not comparable with new runs.
+
 Every number above (2.546%, 51.4bp, 3.060%, 2.446%, ...) is a `NumberedClaim` in the
 note's `key_numbers`, each tagged with the tool call it came from — that's what the
 provenance grader checks mechanically rather than trusting the prose.
@@ -172,7 +176,7 @@ Deliberate v1 scope cuts (`BLUEPRINT.md` §1.4):
 - **No RAG / document ingestion.** Different skill, different project.
 - **No live market data.** Synthetic market only (`eurates.data.synthetic`), which is a
   *requirement* for reproducible evals, not a shortcut.
-- **`eurates` is pinned to a tag** (`pyproject.toml`, currently `v0.1.0`). The fixtures
+- **`eurates` is pinned to a tag** (`pyproject.toml`, currently `v0.2.0`). The fixtures
   under `evals/fixtures/` and every committed scorecard were generated against that exact
   version. Bumping the pin is not a routine dependency update: it invalidates ground
   truth, so it must be followed by `python -m evals.fixtures.build` and a freshly dated,

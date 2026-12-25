@@ -8,7 +8,7 @@ Accepted (2026-12-25). Eval run on the 4 carry cases: `deskagent/prompts/CHANGEL
 
 `compute_carry_rolldown` financed every position at the shortest pillar of its curve: the 1W quote
 for ESTR, whatever the horizon. The demo curve is almost flat at the front, so it did not show.
-On real curves of 2026-12-22 (1W 2.45%, 1Y 2.92%), a 7Y point held for 6 months showed a
+On real curves of 2026-12-22, much steeper there, a 7Y point held for 6 months showed a
 break-even of +5.4bp. Financed at the 6M rate it is +2.1bp: the rest was the rate rise the curve
 already prices, counted as profit.
 

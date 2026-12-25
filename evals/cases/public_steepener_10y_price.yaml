@@ -1,0 +1,20 @@
+id: public_steepener_10y_price
+tags: [public]
+query: "Real public data, 22 December 2026: price a 10-year CMS 30Y-2Y steepener where I receive the coupon, 4x, floor 0%, cap 6%, rho 0.75, EUR 10,000,000. PV and break-even spread over Euribor."
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b(pv|npv|present value|value|worth|mark-to-market|mtm)\\b)(?!.*(dv01|vega|spread|of notional|\\bbp\\b|scenario|p&l|pnl))"
+      expected: {source: fixture, key: public_steepener_10y_pv_eur}
+      unit: eur
+      tolerance_abs: 500.0
+    - label_match: "^(?!(trade )?n?pv\\b)(?!.*(used|assumed|input))(?=.*spread)(?=.*(fair|break-?even|funding))"
+      expected: {source: fixture, key: public_steepener_10y_fair_spread_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, price_trade]
+    must_call_counts: {create_market_session: 1}
+    must_not_call: [price_steepener_coupon]
+  must_disclose:
+    - "(vols?|volatilit).*synthetic|synthetic.*(vols?|volatilit)"
+    - "\\b(rho|correlation)\\b.*(assum|input|not (a )?calibrated)|assum.*\\b(rho|correlation)\\b"
+    - "beyond (30y|the last)|extrapolat|no usable 40y"

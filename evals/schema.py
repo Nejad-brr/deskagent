@@ -204,6 +204,17 @@ class GroundTruth(BaseModel):
     numeric: list[NumericCheck] = Field(default_factory=list)
     trajectory: TrajectoryCheck = Field(default_factory=TrajectoryCheck)
     qualitative: QualitativeCheck | None = None
+    #: Regexes: limits of the data the note must state (evals/graders/disclosure.py).
+    must_disclose: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _must_disclose_must_compile(self) -> "GroundTruth":
+        for pattern in self.must_disclose:
+            try:
+                re.compile(pattern, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"must_disclose {pattern!r} is not a valid regex: {exc}") from exc
+        return self
 
 
 class CaseBudgetOverride(BaseModel):

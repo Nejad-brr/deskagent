@@ -17,6 +17,7 @@ from deskagent.toolpacks.eurates_pack.session import (
     MAX_DATA_WARNINGS,
     MarketSession,
     SessionHandles,
+    short_end_warnings,
 )
 
 SYNTHETIC_MARKET_WARNING = "synthetic demo market, not real levels"
@@ -64,7 +65,12 @@ def load_public_session(
     grid = sample_vol_grid()
     quotes = with_vols(_quotes(market), grid)
     achieved_bp = np.array([[p.vol(p.forward) * 1e4 for p in row] for row in quotes.cube.grid])
-    warnings = [SYNTHETIC_VOLS_WARNING, INDICATIVE_CURVES_WARNING, *market.warnings]
+    warnings = [
+        SYNTHETIC_VOLS_WARNING,
+        INDICATIVE_CURVES_WARNING,
+        *short_end_warnings(quotes.ois),
+        *market.warnings,
+    ]
     session = MarketSession(
         session_id=f"base-{uuid.uuid4().hex[:8]}",
         valuation_date=market.valuation_date,

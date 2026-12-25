@@ -235,7 +235,8 @@ def test_committed_cases_all_load_and_split_by_tag():
     # ADR-008 added 6 `trade` cases and replaced two holdout cases whose premise the
     # whole-trade tools made false (kept under evals/cases/retired/).
     # Then one pricing case (copula/normal gap) and one rv case (carry break-even).
-    assert len(cases) == 49
+    # ADR-011 added 7 `public` cases and replaced two holdout cases that had inspired tools.
+    assert len(cases) == 56
 
     by_tag = {
         "lookup": 5,
@@ -247,6 +248,7 @@ def test_committed_cases_all_load_and_split_by_tag():
         "adversarial": 3,
         "holdout": 5,
         "trade": 6,
+        "public": 7,
     }
     for tag, expected_count in by_tag.items():
         matching = [c for c in cases if tag in c.tags]

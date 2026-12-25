@@ -1,0 +1,12 @@
+id: public_swap_10y_rally_pnl
+tags: [public]
+query: "On real public data for 22 December 2026: I pay 3.00% fixed on a 10-year EUR 10,000,000 Euribor 6M swap starting spot. What is my P&L if the whole curve falls 40bp?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*(p&l|pnl|p/l|gain|loss|change))(?!.*(dv01|cross))"
+      expected: {source: fixture, key: public_payer_10y_300_down40_pnl_eur}
+      unit: eur
+      tolerance_abs: 200.0
+  trajectory:
+    must_call: [create_market_session, price_trade, run_trade_scenario]
+    must_call_counts: {create_market_session: 1}

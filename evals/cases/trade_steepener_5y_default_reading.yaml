@@ -5,7 +5,7 @@ tags: [trade, core]
 query: "Price the 5Y CMS 30Y-2Y steepener, rho 0.75"
 ground_truth:
   numeric:
-    - label_match: "^(?=.*\\b(pv|npv|present value|value|mark-to-market|mtm)\\b)(?!.*(dv01|vega|spread|\\bbp\\b|scenario|p&l|pnl))"
+    - label_match: "^(?=.*\\b(pv|npv|present value|value|mark-to-market|mtm)\\b)(?!.*(dv01|vega|spread|of notional|\\bbp\\b|scenario|p&l|pnl))"
       expected: {source: fixture, key: trade_steepener_5y_pv_eur}
       unit: eur
       tolerance_abs: 100.0

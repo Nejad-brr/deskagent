@@ -10,7 +10,7 @@ version changed and which eval run measured it.
 - `cases/*.yaml` — one query + `ground_truth` block per case (BLUEPRINT.md §6.1).
 - `fixtures/build.py` — regenerates `fixtures/values.json`, the ground-truth numbers,
   computed directly from `eurates` (never through a deskagent tool or the agent).
-- `graders/` — `numeric.py`, `trajectory.py`, `provenance.py` (deterministic, no API
+- `graders/` — `numeric.py`, `trajectory.py`, `provenance.py`, `disclosure.py` (deterministic, no API
   calls) and `rubric.py` (Haiku-graded, only for cases with a `qualitative` block).
 - `run.py` — the runner: loads cases, executes them, grades them, writes `report.md`.
 - `ci_gate.py` — parses a `report.md`'s core-subset row and fails CI on regression.
@@ -126,13 +126,17 @@ python -m evals.run --dry-run
 # Regenerate fixtures/values.json after touching eurates conventions or fixtures/build.py:
 python -m evals.fixtures.build
 
+# Once per machine, before any `public` case (or a full run): download the fixed real market
+# day and compute its expected values into gitignored data/private/ (ADR-011):
+python -m evals.fixtures.build --public
+
 # Run the small CI subset (12 cases spanning every tag) live, one at a time:
 python -m evals.run --tags core
 
 # Run a specific set of cases by id:
 python -m evals.run --cases lookup_estr_zero_rates_multi_tenor,pricing_steepener_reference_demo
 
-# Run everything (49 cases, including the 5-case holdout set -- see
+# Run everything (56 cases, including the 5-case holdout set -- see
 # "Holdout set" below) -- concurrent "batch mode" (worker pool over the
 # standard API; NOT the Anthropic Message Batches API -- see evals/run.py's
 # module docstring for why the multi-turn agent loop can't use that API):
@@ -154,7 +158,10 @@ number found, with context.
 ## Tags
 
 `lookup`, `pricing`, `scenario`, `risk`, `rv`, `robustness`, `adversarial` group cases
-by BLUEPRINT.md §6.2's portfolio; `trade` covers the whole-trade tools (ADR-008). `core` marks the 12-case representative subset CI
+by BLUEPRINT.md §6.2's portfolio; `trade` covers the whole-trade tools (ADR-008);
+`public` runs on one real market day
+([ADR-011](../docs/decisions/ADR-011-real-market-evals.md)), whose rates are never committed:
+neither are the traces of those runs. `core` marks the 12-case representative subset CI
 runs on a labeled PR — small enough to run in a few minutes,
 spanning every tag including one qualitative (rubric-graded) case. `holdout` is a
 separate 5-case set — see below; it is never included in `core` and is not meant to be
@@ -183,6 +190,9 @@ the canonical statement of it.
 Two of the original five were retired by a human decision when the whole-trade tools made
 their premise false (ADR-008), and replaced by two new, never-measured ones. The originals
 and the reasons are in `cases/retired/`.
+
+Two more were retired on 2026-12-25 because their results had led to new tools (ADR-011): they
+could no longer be an independent check of those tools.
 
 Why this matters: a grader/case-spec fix validated only against cases it was tuned on
 proves the fix works on data it has already seen — the same overfitting risk as tuning a
@@ -235,7 +245,7 @@ already-collected notes, same spirit as `--regrade` itself.
 
 ## Final baseline run (Ticket T21)
 
-> Historical: written for the 41-case portfolio. The suite now has 49 cases (44 tuned + 5
+> Historical: written for the 41-case portfolio. The suite now has 56 cases (51 tuned + 5
 > holdout); the command and the scorecard structure still apply, with a `trade` row.
 
 The command to reproduce the full 41-case portfolio, including the holdout set, exactly

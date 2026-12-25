@@ -9,6 +9,7 @@ from deskagent.toolpacks.eurates_pack.session import (
     MarketSession,
     SessionHandles,
     SessionStore,
+    short_end_warnings,
 )
 
 
@@ -26,7 +27,7 @@ def add_user_market(store: SessionStore, quotes: MarketQuotes, limits: list[str]
         session_id=f"base-{uuid.uuid4().hex[:8]}",
         valuation_date=quotes.valuation_date,
         source="user",
-        data_warnings=limits[:MAX_DATA_WARNINGS],
+        data_warnings=[*short_end_warnings(quotes.ois), *limits][:MAX_DATA_WARNINGS],
     )
     handles = SessionHandles(
         estr_curve=market.estr,

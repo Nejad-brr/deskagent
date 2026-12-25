@@ -209,3 +209,12 @@ closed Saturday is answered with Friday's rate, named as such. Four raw failures
 - two rubrics asked for limits stated in `caveats`, which the rubric grader is not shown. They are
   now checked by `must_disclose`, without an API call, and the steepener's rubric with them.
 "19 December" is no longer read as a quantity. The holdout set was not run.
+
+Holdout set with its two new cases: `evals/runs/20261225T194118Z` (v5, Sonnet 5.6, 5 cases, $0.29).
+- Raw score, kept as is: numeric 100%, trajectory 96.7%, refusal 100%, qualitative 100%,
+  unsupported numbers 0%. Every graded figure matches eurates; no wrong statement found in the notes.
+- The failure is `holdout_swap_vs_steepener_trades`: three `price_trade` calls instead of two. The
+  agent passed `funding_spread_bp=0` ("6M flat") on a swap, which the tool refuses, then dropped
+  it. The answer is right. Case and tool left unchanged.
+- Three cases had already run once (`20261225T105246Z`). `holdout_three_point_curve_twist` failed
+  then on a label and passes now because the note words it differently: part of the change is luck.

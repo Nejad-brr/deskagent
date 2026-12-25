@@ -80,9 +80,11 @@ regression check, not as an unbiased score; the holdout result is below it.
 | scenario | 8 | 100.0% | 100.0% | 0.6% |
 | trade | 6 | 100.0% | 100.0% | 10.6% |
 
-Holdout set, 5 cases run once: numeric acc. 60.0%, trajectory validity 100.0%, unsupported-number
-rate 10.1%, refusal 100.0%. Every figure matches its reference; the two numeric failures are
-labels the grader does not recognise, left as they are because holdout cases are never re-tuned.
+Holdout set, 5 cases never tuned on their results, raw score: numeric acc. 100.0%, trajectory
+validity 96.7%, unsupported-number rate 0.0%, refusal 100.0%. Two cases were new; the other three
+had been run once before, when the set scored 60.0% numeric on labels alone. The one failure is a
+call the tool rejected and the agent corrected. Five cases show no problem; they do not prove an
+error rate.
 
 In the table, the one numeric failure is a label the grader does not recognise; the figure is right. The 13
 unsupported numbers were read one by one: units ("per +1bp") and wording, no invented figure. See

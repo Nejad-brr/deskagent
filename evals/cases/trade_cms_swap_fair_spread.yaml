@@ -1,0 +1,11 @@
+id: trade_cms_swap_fair_spread
+tags: [trade]
+query: "10-year swap where I receive the 10Y CMS rate annually against Euribor 6M plus a spread, EUR 10,000,000. What spread makes it worth zero?"
+ground_truth:
+  numeric:
+    - label_match: "^(?!(trade )?n?pv\\b)(?=.*spread)(?=.*(fair|break-?even|zero|par))"
+      expected: {source: fixture, key: trade_cms10_swap_10y_fair_spread_bp}
+      unit: bp
+  trajectory:
+    must_call: [create_market_session, price_trade]
+    must_not_call: [compute_cms_forward]

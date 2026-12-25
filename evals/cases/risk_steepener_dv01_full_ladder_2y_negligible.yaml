@@ -1,3 +1,5 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 # Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): bare "2y"/"30y" also
 # matched "CMS 2Y forward (5Y expiry)" / "CMS 30Y forward (5Y expiry)" --
 # same tenor substring, wrong metric entirely (pct, not eur). Tightened to
@@ -11,7 +13,7 @@
 # are both real but very different numbers, so only one can be "the" answer.
 id: risk_steepener_dv01_full_ladder_2y_negligible
 tags: [risk]
-query: "For the same 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), pull the full pillar ladder and confirm: is the 2Y pillar's DV01 negligible next to the 7Y and 30Y pillars?"
+query: "For the same single CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75), pull the full pillar ladder and confirm: is the 2Y pillar's DV01 negligible next to the 7Y and 30Y pillars?"
 ground_truth:
   numeric:
     - label_match: "(?=.*dv01)(?=.*\\b2y\\b)"

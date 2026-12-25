@@ -1,6 +1,6 @@
 """Desk-standard default parameter values, mirrored from the active system prompt.
 
-Ticket T10d P6: `prompts/system_v2.md`'s "Assumption policy" section tells the
+Ticket T10d P6: `prompts/system_v5.md`'s "Assumption policy" section tells the
 model to fall back to a documented desk-standard value when a required input
 (rho, notional, leverage, floor, cap) is unspecified: "Standard defaults
 unless context suggests otherwise: `rho` between CMS30 and CMS2 around 0.75,
@@ -14,7 +14,7 @@ system's own documented convention.
 narrow, centralized carve-out so this doesn't get flagged as an invented
 number the way a genuinely fabricated coupon/rate would be. Centralized here
 (not duplicated inline in the grader) so there is exactly one place to update
-if `system_v2.md`'s own defaults ever change.
+if `system_v5.md`'s own defaults ever change.
 
 Keep this in sync BY HAND with whichever `prompts/system_vN.md` is
 `DEFAULT_SYSTEM_PROMPT_PATH` in `core/loop.py` -- CLAUDE.md rule 2 (prompts
@@ -30,7 +30,7 @@ from dataclasses import dataclass
 #: Which prompt version's "Assumption policy" section this list mirrors.
 #: Update alongside DESK_STANDARD_DEFAULTS whenever a new system_vN.md
 #: changes the desk-standard defaults it documents.
-MIRRORS_PROMPT_VERSION = "system_v2"
+MIRRORS_PROMPT_VERSION = "system_v5"
 
 
 @dataclass(frozen=True)
@@ -47,7 +47,7 @@ class DeskDefault:
     unit: str
 
 
-#: system_v2.md's Assumption policy, verbatim: "rho between CMS30 and CMS2
+#: system_v5.md's Assumption policy, verbatim: "rho between CMS30 and CMS2
 #: around 0.75, EUR notional EUR 10,000,000, leverage 4x, floor 0%, cap 6%".
 DESK_STANDARD_DEFAULTS: tuple[DeskDefault, ...] = (
     DeskDefault(label="rho (CMS30 vs CMS2)", value=0.75, unit="ratio"),

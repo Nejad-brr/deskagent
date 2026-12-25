@@ -27,7 +27,10 @@ from anthropic.types import Message, Usage
 
 from deskagent.tracing.pricing import PRICING_USD_PER_MTOK
 
-DEFAULT_MODEL = "claude-sonnet-4-6"
+DEFAULT_MODEL = "claude-sonnet-5-6"
+# Prices for a model missing from the table. Not DEFAULT_MODEL: that one is cheaper, and would
+# make the cost budget looser for unknown models.
+_FALLBACK_PRICING_MODEL = "claude-sonnet-4-6"
 
 _MAX_ATTEMPTS = 3
 _RETRY_BASE_DELAY_S = 1.0
@@ -37,11 +40,11 @@ _RETRY_MAX_DELAY_S = 20.0
 def estimate_cost_usd(model: str, usage: Usage) -> float:
     """Estimate the USD cost of one API call from its reported token usage.
 
-    Falls back to the default model's pricing if `model` isn't in
-    PRICING_USD_PER_MTOK, so an unrecognized model still yields a
-    (conservative) budget signal instead of raising.
+    Falls back to `_FALLBACK_PRICING_MODEL`'s pricing if `model` isn't in
+    PRICING_USD_PER_MTOK, so an unrecognized model still yields a budget
+    signal instead of raising.
     """
-    prices = PRICING_USD_PER_MTOK.get(model, PRICING_USD_PER_MTOK[DEFAULT_MODEL])
+    prices = PRICING_USD_PER_MTOK.get(model, PRICING_USD_PER_MTOK[_FALLBACK_PRICING_MODEL])
     cache_creation = getattr(usage, "cache_creation_input_tokens", 0) or 0
     cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
     return (

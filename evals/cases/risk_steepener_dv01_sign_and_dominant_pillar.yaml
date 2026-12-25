@@ -1,3 +1,5 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 # Ticket T18 (evals/DIAGNOSIS_20260713.md item 3): the steepener has DV01
 # exposure on BOTH curves (ESTR and Euribor 6M); bare "7y"/"30y" matched both
 # curves' pillar claims at that tenor, but the fixture is scoped to the
@@ -5,14 +7,14 @@
 # the ESTR pillar (a different, smaller, real number) no longer collides.
 id: risk_steepener_dv01_sign_and_dominant_pillar
 tags: [risk, core]
-query: "For the 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75, EUR 10,000,000 notional), what's the key-rate DV01 at the 7Y and 30Y pillars, and what sign is each?"
+query: "For the single CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75, EUR 10,000,000 notional), what's the key-rate DV01 at the 7Y and 30Y pillars, and what sign is each?"
 ground_truth:
   numeric:
-    - label_match: "(?=.*euribor)(?=.*\\b7y pillar\\b)"
+    - label_match: "(?=.*euribor)(?=.*\\b7y (pillar|key-rate)\\b)"
       expected: {source: fixture, key: steepener_krd_7y_eur}
       unit: eur
       tolerance_abs: 100.0
-    - label_match: "(?=.*euribor)(?=.*\\b30y pillar\\b)"
+    - label_match: "(?=.*euribor)(?=.*\\b30y (pillar|key-rate)\\b)"
       expected: {source: fixture, key: steepener_krd_30y_eur}
       unit: eur
       tolerance_abs: 100.0

@@ -1,3 +1,5 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 # D1 witness case (CLAUDE.md / Ticket T9): there is no dedicated tool that
 # splits the steepener coupon into a linear part and an optionality part.
 # Two legitimate, D1-compliant ways to get there, both accepted below
@@ -48,7 +50,7 @@
 # a role, not prose) is the real fix, not a wider regex.
 id: pricing_steepener_coupon_decomposition_witness
 tags: [pricing]
-query: "For the 5-year CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75), don't just give me the blended coupon -- break it into the linear spread-participation piece and the optionality (floor/cap) piece, and show each piece's premium separately."
+query: "For the single CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75), don't just give me the blended coupon -- break it into the linear spread-participation piece and the optionality (floor/cap) piece, and show each piece's premium separately."
 budget:
   max_output_tokens_per_call: 8000
 ground_truth:

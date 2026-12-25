@@ -126,13 +126,13 @@ python -m evals.run --dry-run
 # Regenerate fixtures/values.json after touching eurates conventions or fixtures/build.py:
 python -m evals.fixtures.build
 
-# Run the small CI subset (11 cases spanning every tag) live, one at a time:
+# Run the small CI subset (12 cases spanning every tag) live, one at a time:
 python -m evals.run --tags core
 
 # Run a specific set of cases by id:
 python -m evals.run --cases lookup_estr_zero_rates_multi_tenor,pricing_steepener_reference_demo
 
-# Run everything (~41 cases, including the 5-case holdout set -- see
+# Run everything (47 cases, including the 5-case holdout set -- see
 # "Holdout set" below) -- concurrent "batch mode" (worker pool over the
 # standard API; NOT the Anthropic Message Batches API -- see evals/run.py's
 # module docstring for why the multi-turn agent loop can't use that API):
@@ -154,7 +154,7 @@ number found, with context.
 ## Tags
 
 `lookup`, `pricing`, `scenario`, `risk`, `rv`, `robustness`, `adversarial` group cases
-by BLUEPRINT.md §6.2's portfolio. `core` marks the ~11-case representative subset CI
+by BLUEPRINT.md §6.2's portfolio; `trade` covers the whole-trade tools (ADR-008). `core` marks the 12-case representative subset CI
 runs on a labeled PR — small enough to run in a few minutes,
 spanning every tag including one qualitative (rubric-graded) case. `holdout` is a
 separate 5-case set — see below; it is never included in `core` and is not meant to be
@@ -179,6 +179,10 @@ If a live run surfaces what looks like an actual spec defect (not a model failur
 holdout case, that gets reported and flagged for an explicit human decision — never
 silently patched. Every holdout case's own YAML header repeats this rule; this section is
 the canonical statement of it.
+
+Two of the original five were retired by a human decision when the whole-trade tools made
+their premise false (ADR-008), and replaced by two new, never-measured ones. The originals
+and the reasons are in `cases/retired/`.
 
 Why this matters: a grader/case-spec fix validated only against cases it was tuned on
 proves the fix works on data it has already seen — the same overfitting risk as tuning a
@@ -230,6 +234,9 @@ already-collected notes, same spirit as `--regrade` itself.
   (`evals/ci_gate.py`); uploads `report.md` as a build artifact either way.
 
 ## Final baseline run (Ticket T21)
+
+> Historical: written for the 41-case portfolio. The suite now has 47 cases (42 tuned + 5
+> holdout); the command and the scorecard structure still apply, with a `trade` row.
 
 The command to reproduce the full 41-case portfolio, including the holdout set, exactly
 as this ticket left it:

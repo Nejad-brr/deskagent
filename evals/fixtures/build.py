@@ -60,6 +60,7 @@ from eurates.vol.calibration import SABRParams
 from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2, _cms_marginals
 from deskagent.toolpacks.eurates_pack.scenario import _INTERPOLATION, _apply_shift, _rebuild_cube
 from deskagent.toolpacks.eurates_pack.session import CurveShift, SessionHandles
+from evals.fixtures.trades import whole_trade_fixtures
 
 VALUES_PATH = Path(__file__).resolve().parent / "values.json"
 
@@ -556,6 +557,7 @@ def build_fixtures() -> dict[str, float]:
     # reason to duplicate); the latter is a refusal_or_note case with no
     # numeric ground truth at all (see its own YAML).
 
+    values.update(whole_trade_fixtures())
     return values
 
 

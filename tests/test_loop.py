@@ -16,10 +16,11 @@ import pytest
 from pydantic import BaseModel, ConfigDict
 
 from deskagent.core.budget import Budget
-from deskagent.core.llm import LLMClient
+from deskagent.core.llm import DEFAULT_MODEL, LLMClient, estimate_cost_usd
 from deskagent.core.loop import run
 from deskagent.registry.base import Tool, ToolError
 from deskagent.registry.registry import ToolRegistry
+from deskagent.tracing.pricing import PRICING_USD_PER_MTOK
 
 VALID_NOTE_JSON = json.dumps(
     {
@@ -524,6 +525,17 @@ def test_max_tokens_truncation_twice_returns_clean_error_not_a_crash():
 # --- live smoke test (T7 acceptance criterion) ------------------------------
 
 STEEPENER_QUERY = "Price the 5Y CMS 30Y-2Y capped steepener, leverage 4, floor 0%, cap 6%, rho 0.75"
+
+
+def test_default_model_has_its_own_price():
+    assert DEFAULT_MODEL in PRICING_USD_PER_MTOK
+
+
+def test_unknown_model_is_not_costed_below_the_default_one():
+    usage = SimpleNamespace(input_tokens=1_000_000, output_tokens=1_000_000)
+
+    assert estimate_cost_usd("not-a-model", usage) == 18.0
+    assert estimate_cost_usd("not-a-model", usage) > estimate_cost_usd(DEFAULT_MODEL, usage)
 
 
 @pytest.mark.live

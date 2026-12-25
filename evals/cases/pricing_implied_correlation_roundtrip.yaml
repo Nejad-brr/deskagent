@@ -1,6 +1,9 @@
+# The quoted premium is fixture spread_option_5y_strike0_rho65_copula_premium_bp, rounded.
+# It read 93.3bp until 2026-12-24: the eurates 0.1.0 value, which implies 0.59 since the
+# pricer was corrected. tests/test_eval_schema.py now checks that the two agree.
 id: pricing_implied_correlation_roundtrip
 tags: [pricing]
-query: "A 5-year CMS 30Y-2Y spread caplet struck at 0% is being quoted at 93.3bp undiscounted -- what correlation does that price imply?"
+query: "A 5-year CMS 30Y-2Y spread caplet struck at 0% is being quoted at 88.2bp undiscounted -- what correlation does that price imply?"
 ground_truth:
   numeric:
     - label_match: "correlation|rho"

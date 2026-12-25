@@ -87,7 +87,7 @@ this is a regex over free-form model prose, not a parser):
   "CMS30"/"CMS2" leaking a bare "30"/"2" past the tenor-only check). It
   also excludes when the match falls inside a whole `YYYY-MM-DD` ISO date
   token (all three components excluded, not just the year), inside a
-  prose "D Mon YYYY" date (e.g. "3 Jul 2026", this repo's valuation-date
+  prose "D Mon YYYY" or "Mon YYYY" date (e.g. "3 Jul 2026", this repo's valuation-date
   convention -- day and year both excluded, ticket T10a wrap-up), or inside
   an "a:b" colon-ratio composite ("roughly 1:1.88 ratio" -- a derived
   comparison, not two independent quantities; both sides excluded as a
@@ -101,6 +101,12 @@ this is a regex over free-form model prose, not a parser):
   sign ("5" and "-7" as two separate bare numbers) rather than a range.
   Scoped to a "year(s)" anchor; a hyphenated number pair without one is not
   excluded.
+- "€" is read like "EUR". A minus sign counts whether it is ascii, U+2212 or an
+  en dash, before the number or before the currency ("-EUR 28,635"). A loss
+  told in words ("loses EUR 28,635") is still read as positive.
+- A tenor spelled out with a hyphen ("5-year", "3-month") is excluded like
+  "5Y"; "5 years" is not. The query keeps both, and its numbers support either
+  sign in the note ("falls 25bp" -> "-25bp"): see `_query_universe`.
 - Markdown ordered-list markers ("1. ", "2) ") are excluded only when the
   digits are the first non-whitespace content on their line; a list marker
   embedded mid-sentence is not recognized as such.
@@ -176,7 +182,7 @@ _ROUNDING_TOLERANCE_ABS: dict[str, float] = {"pct": 0.011, "bp": 0.6, "ratio": 0
 
 _NUMBER_RE = re.compile(
     r"""
-    EUR\s?(?P<eur>-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)
+    (?:(?<!\w)(?P<eur_sign>-))?(?:EUR|€)\s?(?P<eur>-?\d{1,3}(?:,\d{3})*(?:\.\d+)?)
   | (?P<pct>-?\d+(?:\.\d+)?)\s?%
   | (?P<bp>-?\d+(?:\.\d+)?)\s?bp\b
   | (?P<mult>-?\d+(?:\.\d+)?)\s?x\b
@@ -185,6 +191,12 @@ _NUMBER_RE = re.compile(
     re.VERBOSE | re.IGNORECASE,
 )
 
+#: A typographic minus (U+2212, or the en dash models often type for it) that is a
+#: sign: glued to a digit or a currency marker, and not
+#: glued to something before it ("5−7", "30Y−2Y" and "+/−5bp" are not negative numbers).
+_UNICODE_MINUS_SIGN_RE = re.compile(r"(?<![\w%)/])[\u2212\u2013](?=\d|EUR|\u20ac)")
+#: "5-year", "3-month": a tenor spelled out, same non-quantity as "5Y" / "3M".
+_HYPHENATED_TENOR_TAIL_RE = re.compile(r"-(?:day|week|month|year)s?\b", re.IGNORECASE)
 _LETTER_RE = re.compile(r"[A-Za-z]")
 _ISO_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 _LIST_MARKER_TAIL_RE = re.compile(r"[.)]\s")
@@ -199,7 +211,10 @@ _RATIO_COMPOSITE_RE = re.compile(r"\b\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?\b")
 #: 2026" alone must still be independently supported -- only a full date
 #: token is a date, not a number).
 _MONTH_ABBR_RE = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
-_PROSE_DATE_RE = re.compile(rf"\b\d{{1,2}}\s+{_MONTH_ABBR_RE}\.?\s+\d{{4}}\b", re.IGNORECASE)
+#: The day is optional: "Jul 2026 - Jul 2031" gives a trade's dates, not quantities.
+_PROSE_DATE_RE = re.compile(
+    rf"\b(?:\d{{1,2}}[\s-]+)?{_MONTH_ABBR_RE}[a-z]*\.?[\s-]+\d{{4}}\b", re.IGNORECASE
+)
 #: A numeric range glued directly onto "year(s)" ("years 5-7", "5-7 years",
 #: en-dash or hyphen) -- one derived range, not two independent quantities
 #: (Ticket T10a wrap-up, item 3). Without this, the bare-number extractor
@@ -275,8 +290,10 @@ def _is_glued_to_letter(text: str, start: int, end: int) -> bool:
     return bool(_LETTER_RE.match(before) or _LETTER_RE.match(after))
 
 
-def extract_numbers(text: str) -> list[ExtractedNumber]:
+def extract_numbers(text: str, *, keep_hyphenated_tenors: bool = False) -> list[ExtractedNumber]:
     """Extract every quantitative number from `text`, tagged with its inferred unit.
+
+    `keep_hyphenated_tenors` keeps the 5 of "5-year": see `_query_universe`.
 
     See this module's docstring for the extraction rules and their known limitations.
     """
@@ -287,13 +304,17 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
     ratio_spans += [m.span() for m in _YEAR_EN_DASH_RANGE_RE.finditer(text)]
 
     results: list[ExtractedNumber] = []
-    for match in _NUMBER_RE.finditer(text):
+    # One character for one: offsets into `signed` are offsets into `text`.
+    signed = _UNICODE_MINUS_SIGN_RE.sub("-", text)
+    for match in _NUMBER_RE.finditer(signed):
         kind = match.lastgroup
         start, end = match.span()
-        raw = match.group()
+        raw = text[start:end]
 
         if kind == "bare":
             if _is_glued_to_letter(text, start, end):
+                continue
+            if not keep_hyphenated_tenors and _HYPHENATED_TENOR_TAIL_RE.match(text, end):
                 continue
             if any(ds <= start < de for ds, de in date_spans):
                 continue
@@ -317,12 +338,14 @@ def extract_numbers(text: str) -> list[ExtractedNumber]:
             continue
 
         value = float(match.group(kind).replace(",", "").replace("_", ""))
+        if match.group("eur_sign"):
+            value = -value
         context = text[max(0, start - 30) : min(len(text), end + 30)]
         results.append(
             ExtractedNumber(
                 value=value,
                 unit=_UNIT_BY_GROUP[kind],
-                raw=match.group(),
+                raw=raw,
                 context=context,
                 has_unit_marker=kind != "bare",
             )
@@ -441,7 +464,8 @@ def _matches_any(
        the `key_numbers` universe): a bare number (no %, bp, x, or EUR
        marker -- see `ExtractedNumber.has_unit_marker`) also matches on value
        alone, ignoring unit, with the "ratio" tolerance -- a markdown table
-       cell that dropped its unit still restates the value.
+       cell that dropped its unit still restates the value, also when rounded to
+       fewer decimals (`_is_rounded_restatement`).
     """
     tolerance = _ROUNDING_TOLERANCE_ABS[number.unit]
     if any(
@@ -461,8 +485,23 @@ def _matches_any(
         ratio_tolerance = _ROUNDING_TOLERANCE_ABS["ratio"]
         if any(abs(value - number.value) <= ratio_tolerance for value, _unit in universe):
             return True
+        if any(_is_rounded_restatement(number, value) for value, _unit in universe):
+            return True
 
     return False
+
+
+def _is_rounded_restatement(number: ExtractedNumber, value: float) -> bool:
+    """True if a bare `number` is `value` rounded to the decimals the note shows.
+
+    A table column headed "bp" writes 44.8 for a registered 44.78, further away than the
+    flat ratio tolerance allows. Single digits are left out: a "5" in prose is within
+    rounding of too many registered values to be evidence of anything.
+    """
+    decimals = len(number.raw.partition(".")[2])
+    if decimals == 0 and abs(number.value) < 10:
+        return False
+    return abs(value - number.value) <= 0.5 * 10**-decimals + 1e-9
 
 
 def _delta_candidates(
@@ -682,6 +721,17 @@ def find_fabricated_claims(note: DeskNote, trace_numbers: list[float]) -> list[N
     return fabricated
 
 
+def _query_universe(case: EvalCase) -> list[tuple[float, str]]:
+    """Every number the user gave, usable with either sign.
+
+    A user says "the 2Y falls 25bp" and the note writes "2Y -25bp": the direction was in
+    the words. Tool results get no such latitude, their sign is data. A "30-year" in the
+    query also supports "30 years" in the note, so hyphenated tenors are kept here.
+    """
+    numbers = extract_numbers(case.query, keep_hyphenated_tenors=True)
+    return [(sign * n.value, n.unit) for n in numbers for sign in (1.0, -1.0)]
+
+
 def is_supported_by_query(number: ExtractedNumber, case: EvalCase) -> bool:
     """True if `number` restates a number from `case.query` (ratio/pct/bp equivalence included).
 
@@ -691,7 +741,7 @@ def is_supported_by_query(number: ExtractedNumber, case: EvalCase) -> bool:
     `key_numbers` or assumption universe to check against -- only "did this
     response just echo a number the user already gave" is meaningful for it.
     """
-    query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
+    query_universe = _query_universe(case)
     return _matches_any(number, query_universe)
 
 
@@ -743,7 +793,7 @@ def classify_numbers(
         for c in note.key_numbers
         if c.source_tool_call == ASSUMPTION_SOURCE_TOOL_CALL
     ]
-    query_universe = [(n.value, n.unit) for n in extract_numbers(case.query)]
+    query_universe = _query_universe(case)
     all_key_numbers_universe = [(c.value, c.unit) for c in note.key_numbers]
 
     classified = []

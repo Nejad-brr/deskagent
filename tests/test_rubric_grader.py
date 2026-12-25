@@ -511,3 +511,14 @@ def test_grade_rubric_batch_respects_each_cases_own_min_score():
 
     assert results["strict_case"].passed is False
     assert results["lenient_case"].passed is True
+
+
+def test_parse_score_keeps_a_complete_verdict_when_the_rationale_is_cut():
+    score, rationale = parse_score('{"score": 2, "rationale": "Clearly a \\"5-year')
+    assert score == 2
+    assert "rationale damaged" in rationale
+
+
+def test_parse_score_does_not_guess_a_score_from_a_damaged_verdict():
+    for text in ('{"score": ', '{"score": 25, "rationale": "x', 'I give it "score": 2, "ra'):
+        assert parse_score(text)[0] is None

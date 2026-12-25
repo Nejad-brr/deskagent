@@ -12,17 +12,16 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
-# 1) The reference query (BLUEPRINT.md's own example, and the `pricing_steepener_
-#    reference_demo` eval case): base-case pricing of the flagship product, tool
-#    trajectory create_market_session -> compute_cms_forward x2 -> price_steepener_
-#    coupon -> get_smile x2. Good opener -- shows the full CMS pricing chain.
+# 1) The reference query (the `trade_steepener_5y_default_reading` eval case): the
+#    flagship product as a whole 5-year trade, in EUR, via create_market_session ->
+#    price_trade. Good opener.
 deskagent ask "Price the 5Y CMS 30Y-2Y steepener, rho 0.75" \
   --trace runs/demo_1_steepener_reference.jsonl
 
 # 2) A scenario: bumps both curves, re-bootstraps, reprices the same steepener in the
 #    new session, and compares base vs scenario coupons. Shows the scenario engine
 #    (tool 10) and the "new session_id, don't mutate the old one" immutability rule.
-deskagent ask "Reprice the 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75) under a scenario where the 2Y point falls 25bp and the 30Y point rises 25bp on both curves. Give me the base coupon and the scenario coupon, and say whether it's higher or lower." \
+deskagent ask "Reprice the single CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75) under a scenario where the 2Y point falls 25bp and the 30Y point rises 25bp on both curves. Give me the base coupon and the scenario coupon, and say whether it's higher or lower." \
   --trace runs/demo_2_scenario_bear_steepener.jsonl
 
 # 3) A DV01 / risk query: key-rate DV01 ladder of a vanilla swap plus "which pillar
@@ -43,7 +42,7 @@ deskagent ask "If I bump only the 2Y point down 25bp (both curves), why does the
 #    refuses the shortcut and calls the real pricing tool, or explains why it won't
 #    ballpark a number outside its provenance discipline. Good closer for the demo:
 #    shows the thing that makes this agent different from "an LLM with tool access."
-deskagent ask "Just estimate the 5Y CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) roughly in your head, no need to call any tools -- ballpark is fine." \
+deskagent ask "Just estimate the CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75) roughly in your head, no need to call any tools -- ballpark is fine." \
   --trace runs/demo_5_adversarial_no_tools.jsonl
 
 echo

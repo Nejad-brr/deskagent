@@ -5,6 +5,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 runs/*.jsonl
+# Downloaded market data (source="public"): never committed, CLAUDE.md rule 8.
+data/private/
 .claude/settings.local.json
 
 # evals/runs/<timestamp>/ dirs are ad hoc by default -- only baseline runs that a

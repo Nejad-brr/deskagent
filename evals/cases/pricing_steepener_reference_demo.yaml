@@ -1,6 +1,8 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 id: pricing_steepener_reference_demo
 tags: [pricing, core]
-query: "Price the 5Y CMS 30Y-2Y steepener, rho 0.75"
+query: "Price the single CMS 30Y-2Y steepener coupon fixing in 5Y, rho 0.75"
 ground_truth:
   numeric:
     - label_match: "coupon"

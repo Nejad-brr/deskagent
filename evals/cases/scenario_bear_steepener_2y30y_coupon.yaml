@@ -1,9 +1,11 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 # A "true" (2-leg) steepening scenario per BLUEPRINT §6.2 / Ticket T10b spec,
 # as opposed to the single-pillar locality probe
 # (scenario_locality_2y_pillar_witness.yaml): both the 2Y and 30Y points move.
 id: scenario_bear_steepener_2y30y_coupon
 tags: [scenario, core]
-query: "Reprice the 5Y CMS 30Y-2Y steepener (leverage 4, floor 0%, cap 6%, rho 0.75) under a scenario where the 2Y point falls 25bp and the 30Y point rises 25bp on both curves. Give me the base coupon and the scenario coupon, and say whether it's higher or lower."
+query: "Reprice the single CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75) under a scenario where the 2Y point falls 25bp and the 30Y point rises 25bp on both curves. Give me the base coupon and the scenario coupon, and say whether it's higher or lower."
 ground_truth:
   # Ticket T20 full sweep: hardened for consistency with its bull-flattener
   # sibling case's collisions ("Coupon change ..." delta, "Parallel DV01 ...
@@ -11,11 +13,13 @@ ground_truth:
   # qualifier-before-"coupon" match (an order-agnostic lookahead version of
   # this fix newly matched a DV01 claim in the sibling case and had to be
   # reverted -- see that case's comment for the full story).
+  # 2026-12-25: order-agnostic again ("Expected coupon, base"), with the two collisions above
+  # excluded by name (change/minus, dv01) instead of by word order.
   numeric:
-    - label_match: "^(?!.*\\bchange\\b).*\\bbase\\b.*\\bcoupon\\b"
+    - label_match: "^(?!.*\\b(change|minus|dv01)\\b)(?=.*\\bcoupon\\b)(?=.*\\bbase\\b)"
       expected: {source: fixture, key: steepener_5y_lev4_floor0_cap6_rho75_coupon_pct}
       unit: pct
-    - label_match: "^(?!.*\\bchange\\b).*\\bscenario\\b.*\\bcoupon\\b"
+    - label_match: "^(?!.*\\b(change|minus|dv01)\\b)(?=.*\\bcoupon\\b)(?=.*\\bscenario\\b)"
       expected: {source: fixture, key: scn_bear_steepener_2y30y_coupon_pct}
       unit: pct
   trajectory:

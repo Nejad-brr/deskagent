@@ -2,8 +2,8 @@
 
 ## Status
 
-Accepted (2026-12-25). First run of the `public` cases: `deskagent/prompts/CHANGELOG.md`. The
-holdout set has not been run since.
+Accepted (2026-12-25). Runs of the `public` cases and of the new holdout set:
+`deskagent/prompts/CHANGELOG.md`.
 
 ## Context
 

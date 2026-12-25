@@ -14,7 +14,6 @@ root-level optional fields, cross-validated by
 """
 
 import time
-from datetime import date
 from typing import Literal
 
 from eurates.conventions.schedule import add_tenor
@@ -27,31 +26,6 @@ from deskagent.toolpacks.eurates_pack.session import SessionHandles, SessionStor
 from deskagent.toolpacks.eurates_pack.vol import _tenor_to_years
 
 
-def _shortest_tenor(quotes: dict) -> str:
-    return min(quotes, key=_tenor_to_years)
-
-
-def _funding_rate(
-    handles: SessionHandles, curve: Literal["estr", "euribor6m"], val_date: date
-) -> float:
-    """Financing rate for carry: the SAME curve's own shortest calibration pillar.
-
-    Not a tool input -- BLUEPRINT.md §4.3 / Ticket T6 fixes
-    compute_carry_rolldown's inputs to session_id, curve, maturity,
-    horizon_months, so this is the one assumption the tool makes on the
-    agent's behalf (e.g. curve='estr' funds at the '1W' OIS quote,
-    curve='euribor6m' funds at the '6M' deposit quote). State it as a
-    caveat when precision on the funding leg matters.
-    """
-    if curve == "estr":
-        tenor = _shortest_tenor(handles.ois_quotes)
-        curve_obj = handles.estr_curve
-    else:
-        tenor = _shortest_tenor({**handles.depo_quotes, **handles.irs_quotes})
-        curve_obj = handles.euribor_curve
-    return curve_obj.zero_rate(add_tenor(val_date, tenor))
-
-
 class ComputeCarryRolldown(Tool):
     """Carry and roll-down of a point on the ESTR or Euribor 6M zero curve.
 
@@ -59,11 +33,11 @@ class ComputeCarryRolldown(Tool):
     over `horizon_months` and decomposes the resulting log-return into carry
     (yield pick-up over the financing rate) and roll-down (price gain from
     sliding down the curve as maturity shortens over the horizon). The
-    financing rate is the SAME curve's own shortest calibration pillar (e.g.
-    the '1W' OIS quote for curve='estr') -- not a separate tool input; see
-    `_funding_rate`'s docstring. All outputs are annualized (per annum), in
-    bp -- see `eurates.rv.carry`'s module docstring for the full
-    carry/roll-down decomposition -- except the last two:
+    financing rate is the SAME curve's zero rate at the horizon, returned as
+    `funding_rate_pct`: the position is financed for as long as it is held,
+    so the break-even is the forward yield minus today's yield (ADR-010).
+    All bp outputs are annualized (per annum) -- see `eurates.rv.carry`'s
+    module docstring for the full carry/roll-down decomposition -- except the last two:
     `total_over_horizon_bp` is the same total earned over the horizon, not
     annualized, and `breakeven_yield_rise_bp` is how far the yield of the
     point (aged by the horizon) can rise by the end of the horizon before
@@ -84,7 +58,7 @@ class ComputeCarryRolldown(Tool):
         run(Input(session_id="base-a1b2c3d4", curve="estr", maturity="10Y",
                   horizon_months=3))
         # -> Output(session_id="base-a1b2c3d4", curve="estr", maturity="10Y",
-        #           horizon_months=3, carry_bp=18.2, rolldown_bp=6.4,
+        #           horizon_months=3, funding_rate_pct=2.1, carry_bp=18.2, rolldown_bp=6.4,
         #           total_bp=24.6, total_over_horizon_bp=6.15,
         #           breakeven_yield_rise_bp=0.63, meta=ToolMeta(compute_ms=...))
     """
@@ -93,7 +67,9 @@ class ComputeCarryRolldown(Tool):
     description = (
         "Annualized carry and roll-down (bp per annum), assuming the curve does not move over "
         "horizon_months, of a point on the ESTR or Euribor 6M zero curve. The financing rate "
-        "is the same curve's own shortest calibration pillar. total_over_horizon_bp is the total "
+        "is the same curve's zero rate at the horizon (funding_rate_pct): funding is locked for "
+        "the holding period, so rate moves already priced by the curve are paid for. "
+        "total_over_horizon_bp is the total "
         "actually earned over the horizon, not annualized. breakeven_yield_rise_bp is the rise "
         "in the point's yield, by the end of the horizon, that wipes that total out (negative = "
         "the yield must fall to break even). Compare breakeven_yield_rise_bp, never the "
@@ -117,6 +93,7 @@ class ComputeCarryRolldown(Tool):
         curve: Literal["estr", "euribor6m"]
         maturity: str
         horizon_months: int
+        funding_rate_pct: float
         carry_bp: float
         rolldown_bp: float
         total_bp: float
@@ -152,9 +129,8 @@ class ComputeCarryRolldown(Tool):
             )
 
         horizon_years = input.horizon_months / 12.0
-        funding_rate = _funding_rate(handles, input.curve, session.valuation_date)
-
         try:
+            funding_rate = curve_obj.zero_rate(horizon_years)
             result = carry_rolldown(
                 curve_obj.zero_rate, maturity_years, horizon_years, funding_rate
             )
@@ -171,6 +147,7 @@ class ComputeCarryRolldown(Tool):
             curve=input.curve,
             maturity=input.maturity,
             horizon_months=input.horizon_months,
+            funding_rate_pct=funding_rate * 100,
             carry_bp=result["carry_pa_bp"],
             rolldown_bp=result["rolldown_pa_bp"],
             total_bp=result["total_pa_bp"],

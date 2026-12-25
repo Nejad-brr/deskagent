@@ -21,8 +21,10 @@ with every assertion derived from that single cached result -- calling it
 per-test would make this file take minutes.
 """
 
+from dataclasses import replace
+
 import pytest
-from eurates.conventions.schedule import add_tenor
+from eurates.products import sample_quotes
 from eurates.rv.carry import carry_rolldown
 
 from deskagent.registry.base import ToolError
@@ -30,7 +32,7 @@ from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
 from deskagent.toolpacks.eurates_pack.risk import ComputeKeyRateDV01
 from deskagent.toolpacks.eurates_pack.rv import AnalyzeRvCurve, ComputeCarryRolldown
-from deskagent.toolpacks.eurates_pack.vol import _tenor_to_years
+from deskagent.toolpacks.eurates_pack.user_market import add_user_market
 
 # sum(key-rate DV01) vs parallel_dv01: bump-one-at-a-time-summed differs from
 # bump-all-simultaneously by a convexity/cross-term error (same rationale as
@@ -519,14 +521,10 @@ def test_carry_rolldown_matches_direct_eurates_call(session, curve):
     )
     assert isinstance(result, ComputeCarryRolldown.Output)
 
-    market = store.get(session_id)
     handles = store.get_handles(session_id)
     curve_obj = handles.estr_curve if curve == "estr" else handles.euribor_curve
-    funding_quotes = (
-        handles.ois_quotes if curve == "estr" else {**handles.depo_quotes, **handles.irs_quotes}
-    )
-    shortest = min(funding_quotes, key=_tenor_to_years)
-    funding_rate = curve_obj.zero_rate(add_tenor(market.valuation_date, shortest))
+    funding_rate = curve_obj.zero_rate(0.25)
+    assert result.funding_rate_pct == pytest.approx(funding_rate * 100)
     expected = carry_rolldown(curve_obj.zero_rate, 10.0, 0.25, funding_rate)
 
     assert result.carry_bp == pytest.approx(expected["carry_pa_bp"], abs=1e-10)
@@ -545,15 +543,35 @@ def test_carry_breakeven_wipes_out_the_position(session, maturity, years, months
     args = {"session_id": session_id, "curve": "euribor6m", "maturity": maturity}
     result = registry.dispatch("compute_carry_rolldown", {**args, "horizon_months": months})
 
-    handles, horizon = store.get_handles(session_id), months / 12
-    curve, day = handles.euribor_curve, store.get(session_id).valuation_date
-    funding = curve.zero_rate(add_tenor(day, "6M"))
+    curve, horizon = store.get_handles(session_id).euribor_curve, months / 12
+    funding = curve.zero_rate(horizon)
     aged_yield = curve.zero_rate(years - horizon) + result.breakeven_yield_rise_bp / 1e4
     log_return = curve.zero_rate(years) * years - aged_yield * (years - horizon)
 
     assert log_return - funding * horizon == pytest.approx(0.0, abs=1e-12)
     assert result.total_over_horizon_bp == pytest.approx(result.total_bp * horizon)
     assert (result.breakeven_yield_rise_bp > 0) == (result.total_bp > 0)
+
+
+@pytest.mark.slow
+def test_carry_breakeven_is_forward_minus_spot_when_the_curve_prices_hikes():
+    """Every ESTR quote 1% above the 1W one: funding at the 1W rate would overstate the cushion."""
+    registry = ToolRegistry()
+    store = register_eurates_tools(registry)
+    quotes = sample_quotes()
+    steep = {t: rate if t == "1W" else rate + 0.01 for t, rate in quotes.ois.items()}
+    session_id = add_user_market(store, replace(quotes, ois=steep), []).session_id
+
+    result = registry.dispatch(
+        "compute_carry_rolldown",
+        {"session_id": session_id, "curve": "estr", "maturity": "7Y", "horizon_months": 6},
+    )
+
+    curve = store.get_handles(session_id).estr_curve
+    forward = (curve.zero_rate(7.0) * 7.0 - curve.zero_rate(0.5) * 0.5) / 6.5
+    expected_bp = (forward - curve.zero_rate(6.5)) * 1e4
+    assert result.breakeven_yield_rise_bp == pytest.approx(expected_bp, abs=1e-9)
+    assert result.funding_rate_pct > quotes.ois["1W"] * 100 + 0.8
 
 
 def test_carry_rolldown_unknown_session_returns_tool_error(registry_and_store):

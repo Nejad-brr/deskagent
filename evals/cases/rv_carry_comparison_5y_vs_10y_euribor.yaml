@@ -1,6 +1,6 @@
 id: rv_carry_comparison_5y_vs_10y_euribor
 tags: [rv]
-query: "Compare the total carry-plus-roll on the Euribor 6M curve between the 5Y and 10Y points, 3-month horizon -- which is more attractive to hold?"
+query: "Compare the annualized total carry-plus-roll on the Euribor 6M curve between the 5Y and 10Y points, 3-month horizon -- which is more attractive to hold?"
 ground_truth:
   # Ticket T20 full label_match sweep: bare "5y"/"10y" matched ALL THREE of
   # "5Y carry", "5Y roll-down", AND "5Y total carry-plus-roll" (same tenor

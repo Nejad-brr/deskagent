@@ -441,25 +441,24 @@ def build_fixtures() -> dict[str, float]:
         _DEFAULT_NOTIONAL_EUR * krd_estr_10y[("OIS", "10Y")]
     )
 
-    # --- rv: carry/roll-down (direct eurates.rv.carry, same funding-leg rule --
-    # shortest calibration pillar of the SAME curve -- as compute_carry_rolldown) -
-    funding_estr = estr.zero_rate(add_tenor(_VAL_DATE, min(ois_quotes, key=_tenor_years)))
-    carry_estr_10y_3m = carry_rolldown(estr.zero_rate, 10.0, 0.25, funding_estr)
+    # --- rv: carry/roll-down (direct eurates.rv.carry, same funding rule
+    # as compute_carry_rolldown: the SAME curve's zero rate at the horizon, ADR-010) --
+    carry_estr_10y_3m = carry_rolldown(estr.zero_rate, 10.0, 0.25, estr.zero_rate(0.25))
     values["carry_estr_10y_3m_total_bp"] = carry_estr_10y_3m["total_pa_bp"]
 
-    funding_euribor = euribor.zero_rate(
-        add_tenor(_VAL_DATE, min({**depo_quotes, **irs_quotes}, key=_tenor_years))
-    )
+    funding_euribor = euribor.zero_rate(0.25)
     carry_euribor_5y_3m = carry_rolldown(euribor.zero_rate, 5.0, 0.25, funding_euribor)
     carry_euribor_10y_3m = carry_rolldown(euribor.zero_rate, 10.0, 0.25, funding_euribor)
     values["carry_euribor6m_5y_3m_total_bp"] = carry_euribor_5y_3m["total_pa_bp"]
     values["carry_euribor6m_10y_3m_total_bp"] = carry_euribor_10y_3m["total_pa_bp"]
 
-    carry_euribor_2y_1m = carry_rolldown(euribor.zero_rate, 2.0, 1.0 / 12.0, funding_euribor)
+    carry_euribor_2y_1m = carry_rolldown(
+        euribor.zero_rate, 2.0, 1.0 / 12.0, euribor.zero_rate(1.0 / 12.0)
+    )
     values["carry_euribor6m_2y_1m_total_bp"] = carry_euribor_2y_1m["total_pa_bp"]
 
     # Yield rise at the horizon that wipes out carry + roll of a zero-coupon point.
-    carry_estr_7y_6m = carry_rolldown(estr.zero_rate, 7.0, 0.5, funding_estr)
+    carry_estr_7y_6m = carry_rolldown(estr.zero_rate, 7.0, 0.5, estr.zero_rate(0.5))
     values["carry_estr_7y_6m_total_bp"] = carry_estr_7y_6m["total_pa_bp"]
     values["carry_estr_7y_6m_breakeven_bp"] = carry_estr_7y_6m["total"] / (7.0 - 0.5) * 1e4
 

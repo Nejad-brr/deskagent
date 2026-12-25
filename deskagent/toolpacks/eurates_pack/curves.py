@@ -262,7 +262,7 @@ class DescribeSession(Tool):
 
         session_id: str
         valuation_date: date
-        source: Literal["synthetic", "csv", "public"]
+        source: Literal["synthetic", "csv", "public", "user"]
         parent_id: str | None
         applied_shifts: list[CurveShift]
         data_warnings: list[str]

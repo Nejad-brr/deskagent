@@ -112,6 +112,7 @@ deskagent/
 │   ├── tracing/
 │   │   ├── tracer.py          # JSONL writer, cost accounting
 │   │   └── viewer.py          # Streamlit trace viewer
+│   ├── assistant.py           # entry point for the eurates desk app (docs/decisions/ADR-009-desk-app-assistant.md)
 │   └── cli.py
 ├── evals/
 │   ├── cases/                 # YAML eval cases (§6)
@@ -256,7 +257,7 @@ later without touching tools.
 | 9 | `solve_implied_correlation` | `cms.spread.implied_correlation` | `session_id`, `market_premium_bp`, `strike_pct`, `expiry` | `rho_implied`, convergence info |
 | 10 | `run_curve_scenario` | quote-bump → re-`bootstrap` → re-calibrate | `session_id`, `shifts: list[{curve, tenor|'ALL', shift_bp}]`, optional `vol_shift_bp` | **new** `session_id`, summary of moved nodes, reprice error |
 | 11 | `compute_key_rate_dv01` | `risk.delta.key_rate_dv01`, `parallel_dv01` | `session_id`, `kind∈{swap,steepener}` + that kind's fields flat at the root (curve/maturity, or expiry/leverage/floor_pct/cap_pct/rho) -- **not** a nested object, see ADR-004 | per-bucket DV01 table, parallel DV01 |
-| 12 | `compute_carry_rolldown` | `rv.carry.carry_rolldown` | `session_id`, `maturity`, `horizon_months` | `carry_bp`, `rolldown_bp`, `total_bp` (per annum), `total_over_horizon_bp`, `breakeven_yield_rise_bp` |
+| 12 | `compute_carry_rolldown` | `rv.carry.carry_rolldown` | `session_id`, `maturity`, `horizon_months` | `funding_rate_pct` (zero rate at the horizon, [ADR-010](docs/decisions/ADR-010-carry-funded-over-the-horizon.md)), `carry_bp`, `rolldown_bp`, `total_bp` (per annum), `total_over_horizon_bp`, `breakeven_yield_rise_bp` |
 | 13 | `analyze_rv_curve` | `rv.nss.fit_nss`, `rv.pca.pca`, `butterfly_weights` | `session_id`, `mode∈{nss_fit, pca_butterfly}` + that mode's fields flat at the root (curve, or body_tenor/wing_tenors) -- **not** a nested `params` object, see ADR-004 | NSS residuals by tenor (cheap/rich) or PCA-neutral fly weights |
 | 14 | `get_curve_spreads` | `Curve.zero_rate` | `session_id`, curve, segments | spreads in bp (Ticket T10b) |
 | 15 | `price_trade` | `products.make_*`, `pv_eur` | `session_id`, `product`, `maturity`, `direction` + that product's fields, flat | `trade_id`, `pv_eur`, break-even rate or spread, warnings, coupons on request |

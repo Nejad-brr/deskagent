@@ -2,6 +2,8 @@
   "valuation_date": "2026-07-03",
   "values": {
     "carry_estr_10y_3m_total_bp": 76.91622435811546,
+    "carry_estr_7y_6m_breakeven_bp": 4.788892225754436,
+    "carry_estr_7y_6m_total_bp": 62.25559893480767,
     "carry_euribor6m_10y_3m_total_bp": 68.0094286804123,
     "carry_euribor6m_2y_1m_total_bp": -5.301063499728274,
     "carry_euribor6m_5y_3m_total_bp": 43.87491770577633,
@@ -79,6 +81,9 @@
     "spread_option_5y_strike0_rho65_copula_premium_bp": 88.20655834739439,
     "spread_option_5y_strike0_rho75_copula_premium_bp": 78.4985802502384,
     "spread_option_5y_strike1p5_rho75_copula_premium_bp": 21.755958838145347,
+    "spread_option_5y_strike50bp_rho60_copula_premium_bp": 66.54911854340092,
+    "spread_option_5y_strike50bp_rho60_gap_bp": 6.646611959889954,
+    "spread_option_5y_strike50bp_rho60_normal_premium_bp": 59.90250658351098,
     "steepener_5y_lev4_floor0_cap6_rho75_coupon_pct": 2.269704856483722,
     "steepener_decomp_cap_strike_premium_bp": 21.755958838145347,
     "steepener_decomp_floor_strike_premium_bp": 78.4985802502384,

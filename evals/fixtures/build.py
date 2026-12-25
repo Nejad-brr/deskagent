@@ -276,6 +276,15 @@ def build_fixtures() -> dict[str, float]:
         premium_copula_rho65, m30, m2, 0.0
     )
 
+    # Copula vs bivariate-normal gap on one caplet (method="both").
+    gap_normal = spread_option_normal(
+        cms30, cms2, p30.vol(p30.forward), p2.vol(p2.forward), 0.6, 0.005, p30.expiry
+    )
+    gap_copula = spread_option_copula(m30, m2, 0.6, 0.005)
+    values["spread_option_5y_strike50bp_rho60_normal_premium_bp"] = gap_normal * 1e4
+    values["spread_option_5y_strike50bp_rho60_copula_premium_bp"] = gap_copula * 1e4
+    values["spread_option_5y_strike50bp_rho60_gap_bp"] = (gap_copula - gap_normal) * 1e4
+
     # Call-spread decomposition of the steepener coupon at rho=0.75 (floor/cap
     # strikes = floor/leverage, cap/leverage): coupon = floor + leverage *
     # (C(floor/lev) - C(cap/lev)), matching
@@ -448,6 +457,11 @@ def build_fixtures() -> dict[str, float]:
 
     carry_euribor_2y_1m = carry_rolldown(euribor.zero_rate, 2.0, 1.0 / 12.0, funding_euribor)
     values["carry_euribor6m_2y_1m_total_bp"] = carry_euribor_2y_1m["total_pa_bp"]
+
+    # Yield rise at the horizon that wipes out carry + roll of a zero-coupon point.
+    carry_estr_7y_6m = carry_rolldown(estr.zero_rate, 7.0, 0.5, funding_estr)
+    values["carry_estr_7y_6m_total_bp"] = carry_estr_7y_6m["total_pa_bp"]
+    values["carry_estr_7y_6m_breakeven_bp"] = carry_estr_7y_6m["total"] / (7.0 - 0.5) * 1e4
 
     # --- rv: NSS cheap/rich residuals (direct eurates.rv.nss) -----------------
     estr_tenors = sorted(ois_quotes, key=_tenor_years)

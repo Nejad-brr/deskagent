@@ -6,11 +6,12 @@ ground_truth:
   # "5Y carry", "5Y roll-down", AND "5Y total carry-plus-roll" (same tenor
   # substring) -- the fixture targets the total specifically. Confirmed
   # ambiguous on 2/2 traces this case appears in.
+  # Annualized total only: compute_carry_rolldown also returns the total over the horizon.
   numeric:
-    - label_match: "(?=.*\\b5y\\b)(?=.*\\btotal\\b)"
+    - label_match: "^(?!(?!.*(annuali|p\\.a|per annum)).*\\b(over|earned)\\b)(?!.*break-?even)(?=.*\\b5y\\b)(?=.*\\btotal\\b)"
       expected: {source: fixture, key: carry_euribor6m_5y_3m_total_bp}
       unit: bp
-    - label_match: "(?=.*\\b10y\\b)(?=.*\\btotal\\b)"
+    - label_match: "^(?!(?!.*(annuali|p\\.a|per annum)).*\\b(over|earned)\\b)(?!.*break-?even)(?=.*\\b10y\\b)(?=.*\\btotal\\b)"
       expected: {source: fixture, key: carry_euribor6m_10y_3m_total_bp}
       unit: bp
   trajectory:

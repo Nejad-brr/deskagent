@@ -2,8 +2,9 @@ id: rv_carry_rolldown_short_horizon_2y
 tags: [rv]
 query: "What's the carry and roll-down on the Euribor 6M 2-year point over just a 1-month horizon?"
 ground_truth:
+  # Annualized total only: compute_carry_rolldown also returns the total over the horizon.
   numeric:
-    - label_match: "total|carry.*roll|roll.*carry"
+    - label_match: "^(?!(?!.*(annuali|p\\.a|per annum)).*\\b(over|earned)\\b)(?!.*break-?even).*(total|carry.*roll|roll.*carry)"
       expected: {source: fixture, key: carry_euribor6m_2y_1m_total_bp}
       unit: bp
   trajectory:

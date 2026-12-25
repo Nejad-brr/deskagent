@@ -222,12 +222,15 @@ class PriceCmsSpreadOption(Tool):
     leg's SABR smile) — keeps each leg's skew/wings, which matter because a
     steepener struck near zero lives in the joint tail. `"normal"` is the desk
     quick quote: both legs Gaussian at their ATM normal vol, spread priced by a
-    closed-form Bachelier formula. Both take `rho` as a required input — this
+    closed-form Bachelier formula. `"both"` runs the two and returns their gap:
+    `premium_bp` is then the copula premium, with `normal_premium_bp` and
+    `copula_minus_normal_bp` beside it. All take `rho` as a required input — this
     tool never assumes a correlation; see solve_implied_correlation to back one
     out from a market premium instead.
 
     When to use: to price a CMS30-CMS2 spread caplet/floorlet at a given
-    strike and correlation. When NOT to use: don't use this for other spread
+    strike and correlation; method="both" when the question compares the two
+    methods. When NOT to use: don't use this for other spread
     pairs (not supported in v1) or for the capped/floored coupon of a full
     steepener note — use price_steepener_coupon for that.
 
@@ -243,7 +246,9 @@ class PriceCmsSpreadOption(Tool):
     description = (
         "Price a CMS 30Y-2Y spread caplet E[(CMS30 - CMS2 - K)^+], undiscounted, in bp. "
         "method='copula' uses a Gaussian copula over smile-consistent marginals; "
-        "method='normal' is the closed-form bivariate-normal desk quote (ATM vols only). "
+        "method='normal' is the closed-form bivariate-normal desk quote (ATM vols only); "
+        "method='both' compares them in one call: premium_bp is the copula premium, "
+        "normal_premium_bp the other one, copula_minus_normal_bp the gap. "
         "rho is a required input in [-1, 1]. Returns ToolError(code='UNKNOWN_SESSION') for "
         "an unknown session_id, or code='VALIDATION' for an unparseable expiry, rho outside "
         "[-1, 1], or an invalid method."
@@ -256,7 +261,7 @@ class PriceCmsSpreadOption(Tool):
         expiry: str
         strike_pct: float
         rho: float = Field(ge=-1.0, le=1.0)
-        method: Literal["copula", "normal"]
+        method: Literal["copula", "normal", "both"]
 
     class Output(BaseModel):
         model_config = ConfigDict(extra="forbid")
@@ -265,8 +270,10 @@ class PriceCmsSpreadOption(Tool):
         expiry: str
         strike_pct: float
         rho: float
-        method: Literal["copula", "normal"]
+        method: Literal["copula", "normal", "both"]
         premium_bp: float
+        normal_premium_bp: float | None = None
+        copula_minus_normal_bp: float | None = None
         cms30_pct: float
         cms2_pct: float
         meta: ToolMeta
@@ -294,16 +301,19 @@ class PriceCmsSpreadOption(Tool):
             return _expiry_error(input.expiry, exc)
 
         strike = input.strike_pct / 100
-        if input.method == "copula":
+        copula = normal = None
+        if input.method != "normal":
             m30, m2 = _cms_marginals(p30, p2)
-            premium = spread_option_copula(m30, m2, input.rho, strike)
-        else:
+            copula = spread_option_copula(m30, m2, input.rho, strike)
+        if input.method != "copula":
             expiry_years = p30.expiry
             sigma30 = p30.vol(p30.forward)
             sigma2 = p2.vol(p2.forward)
-            premium = spread_option_normal(
+            normal = spread_option_normal(
                 cms30, cms2, sigma30, sigma2, input.rho, strike, expiry_years
             )
+        both = input.method == "both"
+        premium = normal if copula is None else copula
 
         return PriceCmsSpreadOption.Output(
             session_id=input.session_id,
@@ -312,6 +322,8 @@ class PriceCmsSpreadOption(Tool):
             rho=input.rho,
             method=input.method,
             premium_bp=premium * 1e4,
+            normal_premium_bp=normal * 1e4 if both else None,
+            copula_minus_normal_bp=(copula - normal) * 1e4 if both else None,
             cms30_pct=cms30 * 100,
             cms2_pct=cms2 * 100,
             meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),

@@ -179,3 +179,16 @@ Holdout set, run once on v5 with `claude-sonnet-5-6`: `evals/runs/20261225T10524
   a prompt.
 
 The holdout set was never run on v3 or v4.
+
+Tool change after that run, prompt unchanged: `price_cms_spread_option(method="both")` returns the
+gap between the two premiums, `compute_carry_rolldown` returns the break-even yield rise, and
+`price_trade` says that a trade starts on `start_date`, not on the valuation date. The two
+holdout limits above led to the first two, so `holdout_cms_spread_method_choice` and
+`holdout_carry_vs_cheap_rich_euribor10y` are no longer independent checks of them. Two tuned
+cases added (`pricing_cms_spread_method_gap`, `rv_carry_breakeven_7y_estr`). Eval run
+`20261225T111612Z` (v5, Sonnet 5.6, these two cases and 9 neighbours, $0.40): both new cases pass
+and every figure read in the 11 notes is right. Three carry cases failed on their label pattern
+only: notes now also quote the total over the horizon, which the pattern took for the annualized
+one. Patterns narrowed; the 27 past notes of these cases then pass, and shifted values still fail.
+The other 33 tuned cases were not rerun. `holdout_carry_vs_cheap_rich_euribor10y` has the same
+loose pattern, left as is under the holdout rule: expect a false failure there.

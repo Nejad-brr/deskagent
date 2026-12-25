@@ -1,9 +1,9 @@
 {
   "valuation_date": "2026-07-03",
   "values": {
-    "carry_estr_10y_3m_total_bp": 76.91622435811546,
-    "carry_estr_7y_6m_breakeven_bp": 4.788892225754436,
-    "carry_estr_7y_6m_total_bp": 62.25559893480767,
+    "carry_estr_10y_3m_total_bp": 79.1959648270545,
+    "carry_estr_7y_6m_breakeven_bp": 5.225891401321256,
+    "carry_estr_7y_6m_total_bp": 67.93658821717632,
     "carry_euribor6m_10y_3m_total_bp": 68.0094286804123,
     "carry_euribor6m_2y_1m_total_bp": -5.301063499728274,
     "carry_euribor6m_5y_3m_total_bp": 43.87491770577633,

@@ -196,6 +196,9 @@ python -m evals.run --tags core --mode batch
 
 # Explore any trace (from `deskagent ask` or an eval run) visually
 streamlit run deskagent/tracing/viewer.py
+
+# Ask from the desk app instead (eurates checked out next to this repository, ADR-009)
+(cd ../eurates && ../deskagent/.venv/bin/streamlit run app/desk_app.py)
 ```
 
 See [`evals/README.md`](evals/README.md) for the full eval-runner reference (tags, batch

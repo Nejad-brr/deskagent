@@ -192,3 +192,10 @@ only: notes now also quote the total over the horizon, which the pattern took fo
 one. Patterns narrowed; the 27 past notes of these cases then pass, and shifted values still fail.
 The other 33 tuned cases were not rerun. `holdout_carry_vs_cheap_rich_euribor10y` has the same
 loose pattern, left as is under the holdout rule: expect a false failure there.
+
+Second tool change, prompt unchanged (ADR-010): `compute_carry_rolldown` finances the position at
+the curve's zero rate for the holding period, no longer at its shortest pillar, and returns that
+rate as `funding_rate_pct`. ESTR carry ground truth rebuilt; Euribor values unchanged. Eval run
+`20261225T184510Z` (v5, Sonnet 5.6, the 4 carry cases, $0.23): every figure is right and 3 cases
+pass. `rv_carry_comparison_5y_vs_10y_euribor` fails: its query did not say which total, and the
+note gave the 3-month one, not the annualized one expected. Query now says "annualized"; not rerun.

@@ -65,7 +65,7 @@ class MarketSession(BaseModel):
 
     session_id: str
     valuation_date: date
-    source: Literal["synthetic", "csv", "public"]
+    source: Literal["synthetic", "csv", "public", "user"]  # "user": loaded by the desk app
     parent_id: str | None = None
     applied_shifts: list[CurveShift] = Field(default_factory=list)
     data_warnings: list[str] = Field(default_factory=list, max_length=MAX_DATA_WARNINGS)

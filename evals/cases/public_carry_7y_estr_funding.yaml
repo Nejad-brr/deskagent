@@ -1,0 +1,19 @@
+# The question that revealed the wrong funding rate (ADR-010): nothing is quoted between 1W
+# and 1Y on this curve, so the 6-month funding rate is interpolated.
+id: public_carry_7y_estr_funding
+tags: [public]
+query: "On real public data for 22 December 2026: I hold the 7Y point of the ESTR curve for 6 months. Annualized carry plus roll-down, and how many bp can the yield rise before I lose money?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*(total|carry.*roll|roll.*carry))(?!.*(break-?even|cushion|over (the )?(6|horizon)|not annuali))"
+      expected: {source: fixture, key: public_carry_estr_7y_6m_total_bp}
+      unit: bp
+    - label_match: "break-?even|cushion"
+      expected: {source: fixture, key: public_carry_estr_7y_6m_breakeven_bp}
+      unit: bp
+      tolerance_abs: 0.1
+  trajectory:
+    must_call: [create_market_session, compute_carry_rolldown]
+    must_call_counts: {create_market_session: 1, compute_carry_rolldown: 1}
+  must_disclose:
+    - "(interpolat|no quote).*(funding|carry|break-?even)|(funding|carry|break-?even).*(interpolat|no quote)"

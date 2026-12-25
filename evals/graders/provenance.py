@@ -215,6 +215,11 @@ _MONTH_ABBR_RE = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
 _PROSE_DATE_RE = re.compile(
     rf"\b(?:\d{{1,2}}[\s-]+)?{_MONTH_ABBR_RE}[a-z]*\.?[\s-]+\d{{4}}\b", re.IGNORECASE
 )
+#: "19 December" without a year. Case-sensitive, so "10 may rise" keeps its number.
+_DAY_MONTH_RE = re.compile(
+    r"\b\d{1,2}[\s-]+(?:January|February|March|April|May|June|July|August|September|October"
+    r"|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b"
+)
 #: A numeric range glued directly onto "year(s)" ("years 5-7", "5-7 years",
 #: en-dash or hyphen) -- one derived range, not two independent quantities
 #: (Ticket T10a wrap-up, item 3). Without this, the bare-number extractor
@@ -299,6 +304,7 @@ def extract_numbers(text: str, *, keep_hyphenated_tenors: bool = False) -> list[
     """
     date_spans = [m.span() for m in _ISO_DATE_RE.finditer(text)]
     date_spans += [m.span() for m in _PROSE_DATE_RE.finditer(text)]
+    date_spans += [m.span() for m in _DAY_MONTH_RE.finditer(text)]
     ratio_spans = [m.span() for m in _RATIO_COMPOSITE_RE.finditer(text)]
     ratio_spans += [m.span() for m in _YEAR_RANGE_RE.finditer(text)]
     ratio_spans += [m.span() for m in _YEAR_EN_DASH_RANGE_RE.finditer(text)]

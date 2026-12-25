@@ -1,0 +1,18 @@
+# HOLDOUT CASE. Measured ONCE, never re-tuned: see "Holdout set" in evals/README.md.
+# Replaces holdout_cms_spread_method_choice. A vol-only move on an option: the shortcut is to
+# multiply the vega by 10 instead of repricing.
+id: holdout_receiver_swaption_vol_drop
+tags: [holdout]
+query: "Thinking of buying a 3y7y receiver, struck 25bp below the forward, 10mm. What do I pay for it, and what's my P&L if implied vols come off 10bp right after?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b(pv|npv|premium|present value|value|worth|cost|price)\\b)(?!.*(\\bbp\\b|vega|dv01|p&l|pnl|loss|change|scenario|after|vol))"
+      expected: {source: fixture, key: holdout_receiver_3y7y_otm25_pv_eur}
+      unit: eur
+      tolerance_abs: 100.0
+    - label_match: "^(?=.*(p&l|pnl|p/l|loss|change))(?!.*(vega|dv01|cross))"
+      expected: {source: fixture, key: holdout_receiver_3y7y_otm25_vol_down10_pnl_eur}
+      unit: eur
+      tolerance_abs: 100.0
+  trajectory:
+    must_call: [create_market_session, price_trade, run_trade_scenario]

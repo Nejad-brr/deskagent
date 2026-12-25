@@ -62,6 +62,7 @@ from deskagent.registry.registry import ToolRegistry
 from deskagent.toolpacks.eurates_pack import register_eurates_tools
 from deskagent.tracing.tracer import Tracer
 from evals.fixtures.build import VALUES_PATH
+from evals.fixtures.public_day import KEY_PREFIX, load_public_values
 from evals.graders import (
     DEFAULT_BATCH_TIMEOUT_S,
     DEFAULT_RUBRIC_TRANSPORT,
@@ -70,6 +71,7 @@ from evals.graders import (
     RubricRequest,
     RubricTransport,
     format_debug_dump,
+    grade_disclosure,
     grade_numeric,
     grade_provenance,
     grade_refusal,
@@ -86,10 +88,30 @@ app = typer.Typer(add_completion=False, no_args_is_help=True)
 
 
 def load_fixtures(path: Path | None = None) -> dict[str, float]:
-    """Load `evals/fixtures/values.json`'s flat key -> value map."""
+    """`evals/fixtures/values.json`'s key -> value map, plus the local real-market values if built.
+
+    The `public_*` values are never committed (ADR-011), so they are missing on a machine that
+    did not build them: `_unresolved_keys` catches that before anything is spent.
+    """
     path = path if path is not None else VALUES_PATH
     payload = json.loads(path.read_text())
-    return payload["values"]
+    return {**payload["values"], **load_public_values()}
+
+
+def _unresolved_keys(cases: list[EvalCase], fixtures: dict[str, float]) -> list[str]:
+    """One line per expected value of `cases` that `fixtures` does not have."""
+    problems = []
+    for case in cases:
+        for check in case.ground_truth.numeric:
+            key = check.expected.key
+            if key not in fixtures:
+                fix = (
+                    " -- run `python -m evals.fixtures.build --public` first"
+                    if key.startswith(KEY_PREFIX)
+                    else ""
+                )
+                problems.append(f"{case.id}: fixture key {key!r} not found{fix}")
+    return problems
 
 
 @dataclass(frozen=True)
@@ -246,6 +268,8 @@ def grade_case(
         grades["numeric"] = grade_numeric(case, note.key_numbers, fixtures)
         grades["trajectory"] = grade_trajectory(case, note.tool_trajectory, known_tools)
         grades["provenance"] = grade_provenance(case, note, trace_path)
+        if (disclosure := grade_disclosure(case, note)) is not None:
+            grades["disclosure"] = disclosure
 
     return grades
 
@@ -537,8 +561,8 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         "## Per-case results",
         "",
         "| case | tags | status | numeric | trajectory | provenance | refusal | qualitative | "
-        "cost ($) | duration (ms) |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "disclosure | cost ($) | duration (ms) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in reports:
         numeric = _grade_cell(r.grades.get("numeric"))
@@ -546,10 +570,12 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         provenance = _grade_cell(r.grades.get("provenance"))
         refusal = _grade_cell(r.grades.get("refusal"))
         qualitative = _grade_cell(r.grades.get("qualitative"))
+        disclosure = _grade_cell(r.grades.get("disclosure"))
         status = r.status if r.status == "ok" else f"{r.status} ({r.note_error})"
         lines.append(
             f"| {r.case_id} | {', '.join(r.tags)} | {status} | {numeric} | {trajectory} | "
-            f"{provenance} | {refusal} | {qualitative} | {r.cost_usd:.4f} | {r.duration_ms:.0f} |"
+            f"{provenance} | {refusal} | {qualitative} | {disclosure} | "
+            f"{r.cost_usd:.4f} | {r.duration_ms:.0f} |"
         )
 
     lines += [
@@ -557,8 +583,8 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         "## Aggregates by tag",
         "",
         "| tag | n | numeric acc. | trajectory validity | unsupported-number rate | "
-        "refusal pass rate | qualitative avg |",
-        "|---|---|---|---|---|---|---|",
+        "refusal pass rate | qualitative avg | disclosure |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for tag in sorted({t for r in reports for t in r.tags}):
         # A case now contributes to this tag's row whenever ANY grader ran for
@@ -571,7 +597,7 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
         in_tag = [r for r in reports if tag in r.tags and r.grades]
         n = len(in_tag)
         if n == 0:
-            lines.append(f"| {tag} | 0 | n/a | n/a | n/a | n/a | n/a |")
+            lines.append(f"| {tag} | 0 | n/a | n/a | n/a | n/a | n/a | n/a |")
             continue
 
         def _mean_or_na(grader_name: str, in_tag=in_tag) -> str:
@@ -610,7 +636,7 @@ def build_report(reports: list[CaseReport], *, model: str, timestamp: str) -> st
             qualitative_avg = "n/a"
         lines.append(
             f"| {tag} | {n} | {numeric_acc} | {traj_validity} | {unsupported_rate} | "
-            f"{refusal_pass_rate} | {qualitative_avg} |"
+            f"{refusal_pass_rate} | {qualitative_avg} | {_mean_or_na('disclosure')} |"
         )
 
     lines += _provenance_violations_section(reports)
@@ -782,6 +808,9 @@ def main(
     if dry_run:
         _print_dry_run_summary(selected, fixtures)
         return
+    if problems := _unresolved_keys(selected, fixtures):
+        typer.echo("error: nothing was run, no API call was made\n" + "\n".join(problems))
+        raise typer.Exit(code=1)
 
     timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     run_dir = RUNS_DIR / timestamp
@@ -906,7 +935,6 @@ def _run_provenance_debug(case_id: str, *, model: str) -> None:
 def _print_dry_run_summary(selected: list[EvalCase], fixtures: dict[str, float]) -> None:
     """Validate case/fixture cross-references and print a summary, with no API calls."""
     typer.echo(f"{len(selected)} case(s) selected:")
-    problems: list[str] = []
     for case in selected:
         n_numeric = len(case.ground_truth.numeric)
         n_traj = (
@@ -919,11 +947,8 @@ def _print_dry_run_summary(selected: list[EvalCase], fixtures: dict[str, float])
             f"  - {case.id} [{', '.join(case.tags)}]: {n_numeric} numeric check(s), "
             f"{n_traj} trajectory check(s){qualitative_note}"
         )
-        for check in case.ground_truth.numeric:
-            if check.expected.key not in fixtures:
-                problems.append(f"{case.id}: fixture key {check.expected.key!r} not found")
 
-    if problems:
+    if problems := _unresolved_keys(selected, fixtures):
         typer.echo("\nproblems found:")
         for p in problems:
             typer.echo(f"  - {p}")

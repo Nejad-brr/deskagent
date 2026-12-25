@@ -62,4 +62,14 @@ def whole_trade_fixtures() -> dict[str, float]:
         values[f"holdout_trades_7y_{name}_pv_eur"] = trade.pv_eur(market)
         values[f"holdout_trades_7y_{name}_dv01_eur"] = risk_summary(trade, quotes).dv01_eur
 
+    # Bought receiver swaption 25bp out of the money, then vols down 10bp.
+    forward_3y7y = make_swaption_trade(day, "3Y", "7Y", 0.0, _NOTIONAL_EUR).fair_rate(market)
+    receiver_option = make_swaption_trade(
+        day, "3Y", "7Y", forward_3y7y - 0.0025, _NOTIONAL_EUR, payer=False
+    )
+    values["holdout_receiver_3y7y_otm25_pv_eur"] = receiver_option.pv_eur(market)
+    values["holdout_receiver_3y7y_otm25_vol_down10_pnl_eur"] = scenario_breakdown(
+        receiver_option, quotes, Scenario(vol_bp=-10.0)
+    )["total"]
+
     return {key: float(value) for key, value in values.items()}

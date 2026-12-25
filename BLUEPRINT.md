@@ -52,7 +52,8 @@ which every figure is traceable to a tool call.
 - **No live market data.** Synthetic market from `eurates.data.synthetic` (plus optional
   local CSVs, never committed) keeps runs reproducible — a *requirement* for evals.
   Amended by [ADR-008](docs/decisions/ADR-008-whole-trades-and-public-data.md): real
-  public curves on explicit user request; evals stay synthetic.
+  public curves on explicit user request. Evals stay synthetic, except the `public` cases on
+  one fixed day ([ADR-011](docs/decisions/ADR-011-real-market-evals.md)).
 - **No multi-agent orchestration.** §3.2 justifies single-agent; multi-agent is v2 material
   only if evals demonstrate a need.
 - **No autonomous trading semantics.** The agent produces analysis, never "recommendations

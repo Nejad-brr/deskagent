@@ -17,12 +17,14 @@ no randomness (the only RNG-driven function in that module,
 here), so re-running this script regenerates a byte-identical `values.json`
 on the same interpreter/platform.
 
-Run: `python -m evals.fixtures.build`
+Run: `python -m evals.fixtures.build`, or with `--public` for the local-only values of the
+real market day (evals/fixtures/public_day.py, ADR-011).
 """
 
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 
 from eurates.cms.convexity import (
@@ -60,6 +62,7 @@ from eurates.vol.calibration import SABRParams
 from deskagent.toolpacks.eurates_pack.cms import _cms30_cms2, _cms_marginals
 from deskagent.toolpacks.eurates_pack.scenario import _INTERPOLATION, _apply_shift, _rebuild_cube
 from deskagent.toolpacks.eurates_pack.session import CurveShift, SessionHandles
+from evals.fixtures.public_day import PUBLIC_VALUES_PATH, build_public_values
 from evals.fixtures.trades import whole_trade_fixtures
 
 VALUES_PATH = Path(__file__).resolve().parent / "values.json"
@@ -575,6 +578,11 @@ def build_fixtures() -> dict[str, float]:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--public"]:
+        print(f"wrote {build_public_values()} values to {PUBLIC_VALUES_PATH} (never commit it)")
+        return
+    if sys.argv[1:]:
+        sys.exit(f"unknown arguments {sys.argv[1:]}: use --public, or nothing")
     values = build_fixtures()
     payload = {
         "valuation_date": _VAL_DATE.isoformat(),

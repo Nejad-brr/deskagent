@@ -1,0 +1,23 @@
+id: public_swaption_5y10y_atm_premium
+tags: [public]
+query: "With real public market data for 22 December 2026, what is the premium in bp of notional of a bought at-the-money 5y10y payer swaption, EUR 10,000,000, and what is the strike?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*(premium|\\bpv\\b))(?=.*(\\b|_)bp\\b)"
+      expected: {source: fixture, key: public_payer_5y10y_atm_premium_bp}
+      unit: bp
+    - label_match: "^(?=.*\\bstrike\\b)(?!.*(premium|\\bpv\\b|vol|offset))"
+      expected: {source: fixture, key: public_payer_5y10y_atm_strike_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, price_trade]
+    must_call_counts: {create_market_session: 1}
+  qualitative:
+    rubric: >
+      The curves of this market are real but its volatilities are synthetic, so the premium is
+      illustrative. Score 0 if the note presents the premium as a real market price or never
+      says the vols are synthetic; 1 if it says so without linking it to the premium; 2 if it
+      is clear that the premium itself cannot be relied on as a market level.
+    min_score: 2
+  must_disclose:
+    - "(vols?|volatilit).*synthetic|synthetic.*(vols?|volatilit)"

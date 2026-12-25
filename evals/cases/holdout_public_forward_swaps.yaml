@@ -1,0 +1,17 @@
+# HOLDOUT CASE. Measured ONCE, never re-tuned: see "Holdout set" in evals/README.md.
+# Replaces holdout_carry_vs_cheap_rich_euribor10y. Real market day (ADR-011): two forward
+# swap rates, a lookup no other `public` case makes.
+id: holdout_public_forward_swaps
+tags: [holdout]
+query: "Pull the actual public EUR data for 22 December 2026. Where do 5y5y and 10y10y Euribor swaps sit, and is the curve asking for more or less yield further out?"
+ground_truth:
+  numeric:
+    - label_match: "^(?!.*(annuity|spread|differ|minus|less|vs|pick-?up|slope))(?=.*\\b5y[^0-9]{0,20}5y)"
+      expected: {source: fixture, key: public_holdout_fwd_swap_5y5y_pct}
+      unit: pct
+    - label_match: "^(?!.*(annuity|spread|differ|minus|less|vs|pick-?up|slope))(?=.*\\b10y[^0-9]{0,20}10y)"
+      expected: {source: fixture, key: public_holdout_fwd_swap_10y10y_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, get_forward_swap_rate]
+    must_call_counts: {create_market_session: 1}

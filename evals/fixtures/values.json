@@ -39,6 +39,8 @@
     "fwd_swap_5y30y_annuity": 18.571893067821257,
     "fwd_swap_5y30y_pct": 2.545955460674636,
     "holdout_10y_irs_par_pct": 2.4699999999999944,
+    "holdout_receiver_3y7y_otm25_pv_eur": 289429.057381715,
+    "holdout_receiver_3y7y_otm25_vol_down10_pnl_eur": -40128.416102137475,
     "holdout_spread_option_5y_strike25bp_rho70_copula_premium_bp": 69.59807970868856,
     "holdout_spread_option_5y_strike25bp_rho70_normal_premium_bp": 63.774920008695105,
     "holdout_steepener_5y_parallel_dv01_eur": -48.3179099830533,

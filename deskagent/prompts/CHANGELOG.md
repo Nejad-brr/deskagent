@@ -199,3 +199,13 @@ rate as `funding_rate_pct`. ESTR carry ground truth rebuilt; Euribor values unch
 `20261225T184510Z` (v5, Sonnet 5.6, the 4 carry cases, $0.23): every figure is right and 3 cases
 pass. `rv_carry_comparison_5y_vs_10y_euribor` fails: its query did not say which total, and the
 note gave the 3-month one, not the annualized one expected. Query now says "annualized"; not rerun.
+
+Third tool change, prompt unchanged (ADR-011): sessions whose ESTR curve has no quote between 1W
+and 1Y carry one more data warning. Seven `public` cases on a real market day added, two holdout
+cases replaced. Eval run `20261225T192328Z` (v5, Sonnet 5.6, the 7 `public` cases, $0.32): every
+figure read in the 7 notes is right, the expected limits are all stated, and the question on a
+closed Saturday is answered with Friday's rate, named as such. Four raw failures, all in the evals:
+- two label patterns matched a neighbour ("PV as share of notional", the 0bp spread used);
+- two rubrics asked for limits stated in `caveats`, which the rubric grader is not shown. They are
+  now checked by `must_disclose`, without an API call, and the steepener's rubric with them.
+"19 December" is no longer read as a quantity. The holdout set was not run.

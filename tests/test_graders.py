@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from deskagent.core.schema import DeskNote, NumberedClaim
 from evals.graders.base import GraderResult
+from evals.graders.disclosure import grade_disclosure
 from evals.graders.numeric import grade_numeric
 from evals.graders.provenance import (
     classify_numbers,
@@ -2067,3 +2068,43 @@ def test_format_debug_dump_without_trace_path_omits_d1_2_section(tmp_path):
     dump = format_debug_dump(case, note)
 
     assert "D1.2" not in dump
+
+
+# --------------------------------------------------------------------- #
+# Disclosure grader (ADR-011), and dates without a year
+# --------------------------------------------------------------------- #
+def test_extract_numbers_ignores_day_and_month_without_a_year():
+    assert extract_numbers("not a 19 December observation, but one of 18 Dec") == []
+    assert [n.value for n in extract_numbers("the 10 may rise")] == [10.0]
+
+
+@pytest.mark.parametrize(
+    ("caveats", "analysis", "expected"),
+    [
+        (["Vols are SYNTHETIC here."], "", True),
+        ([], "The synthetic vols make it illustrative.", True),
+        (["Vols matter.", "A synthetic index."], "", False),  # two unrelated caveats
+        ([], "", False),
+    ],
+)
+def test_disclosure_looks_in_caveats_and_prose(caveats, analysis, expected):
+    case = EvalCase.model_validate(
+        {
+            "id": "x",
+            "tags": ["public"],
+            "query": "q",
+            "ground_truth": {"must_disclose": ["vols?.*synthetic|synthetic.*vols?"]},
+        }
+    )
+    note = DeskNote(
+        title="t",
+        thesis="t",
+        key_numbers=[],
+        analysis=analysis,
+        assumptions=[],
+        caveats=caveats,
+        tool_trajectory=[],
+    )
+    assert grade_disclosure(case, note).passed is expected
+    no_limits = case.model_copy(update={"ground_truth": GroundTruth()})
+    assert grade_disclosure(no_limits, note) is None

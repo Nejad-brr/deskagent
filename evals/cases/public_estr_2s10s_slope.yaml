@@ -1,0 +1,20 @@
+id: public_estr_2s10s_slope
+tags: [public]
+query: "Using real public data for 22 December 2026, where are the 2Y and 10Y ESTR zero rates and how steep is 2s10s?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b2y\\b)(?!.*(10y|2s10s|discount|\\bdf\\b))"
+      expected: {source: fixture, key: public_estr_zero_2y_pct}
+      unit: pct
+      tolerance_abs: 0.005
+    - label_match: "^(?=.*\\b10y\\b)(?!.*(\\b2y\\b|2s10s|discount|\\bdf\\b))"
+      expected: {source: fixture, key: public_estr_zero_10y_pct}
+      unit: pct
+      tolerance_abs: 0.005
+    - label_match: "2s10s|\\b2y\\b.*\\b10y\\b|\\b10y\\b.*\\b2y\\b"
+      expected: {source: fixture, key: public_estr_2s10s_bp}
+      unit: bp
+      tolerance_abs: 0.5
+  trajectory:
+    must_call: [create_market_session, get_zero_rates, get_curve_spreads]
+    must_call_counts: {create_market_session: 1}

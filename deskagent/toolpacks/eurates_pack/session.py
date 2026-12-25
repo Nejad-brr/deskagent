@@ -20,6 +20,18 @@ from pydantic import BaseModel, ConfigDict, Field
 MAX_DATA_WARNINGS = 10
 
 
+def short_end_warnings(ois_quotes: dict[str, float]) -> list[str]:
+    """A warning if ESTR is only known at 1W then from 1Y: free sources quote nothing between.
+
+    Carry over 3 or 6 months is funded exactly there, so the reader has to know.
+    """
+    if "1W" not in ois_quotes or any(tenor.endswith("M") for tenor in ois_quotes):
+        return []
+    return [
+        "ESTR has no quote between 1W and 1Y: rates there, carry funding included, are interpolated"
+    ]
+
+
 class ToolMeta(BaseModel):
     """Attached to every eurates_pack tool output, for the tracer (BLUEPRINT.md §4.2).
 

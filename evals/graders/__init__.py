@@ -1,8 +1,9 @@
-"""Eval graders (BLUEPRINT.md §6.3): numeric, trajectory, provenance (deterministic,
+"""Eval graders (BLUEPRINT.md §6.3): numeric, trajectory, provenance, disclosure (deterministic,
 no API calls) and rubric (Haiku-graded, only for cases with a `qualitative` block).
 """
 
 from evals.graders.base import GraderResult
+from evals.graders.disclosure import grade_disclosure
 from evals.graders.numeric import grade_numeric
 from evals.graders.provenance import (
     classify_numbers,
@@ -32,6 +33,7 @@ __all__ = [
     "classify_numbers",
     "find_fabricated_claims",
     "format_debug_dump",
+    "grade_disclosure",
     "grade_numeric",
     "grade_provenance",
     "grade_refusal",

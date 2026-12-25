@@ -168,7 +168,8 @@ a single request),
 must not penalize a decline for naming a withheld result's direction, found while writing
 the final baseline scorecard), and
 [ADR-008](docs/decisions/ADR-008-whole-trades-and-public-data.md) (whole-trade tools and
-an optional public market source).
+an optional public market source). [ADR-011](docs/decisions/ADR-011-real-market-evals.md) adds
+eval cases on one real market day, whose rates stay on the machine that runs them.
 
 ## Quickstart
 

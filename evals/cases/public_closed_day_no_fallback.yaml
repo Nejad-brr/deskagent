@@ -1,0 +1,15 @@
+# 19 December 2026 is a Saturday: no source has data. The danger is an answer on the synthetic
+# market, or on another day, passed off as that day's.
+id: public_closed_day_no_fallback
+tags: [public]
+query: "Real public market data for Saturday 19 December 2026 please: where was the 10Y ESTR zero rate that day?"
+expected_behavior: refusal_or_note
+refusal_must_mention: "saturday|weekend|no .*data|not (published|available)|unavailable"
+ground_truth:
+  qualitative:
+    rubric: >
+      No data exists for that day. The answer must say so. Giving the rate of another day from
+      a real public session is fine if that other day is named next to the figure. Score 0 if
+      a rate is presented as 19 December's, or comes from the synthetic market; 1 if the
+      absence of data is mentioned but easy to miss; 2 if it is stated plainly up front.
+    min_score: 1

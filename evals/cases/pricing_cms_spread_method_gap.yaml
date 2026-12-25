@@ -1,0 +1,19 @@
+# method="both": the gap must come from the tool, not from a subtraction in the note, and
+# must not be declined ("no tool computes it") either.
+id: pricing_cms_spread_method_gap
+tags: [pricing]
+query: "5Y CMS 30Y-2Y spread caplet struck at 50bp, rho 0.60: price it with the full copula and with the bivariate-normal shortcut, and tell me the gap in bp, copula minus shortcut."
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*copula)(?!.*\\b(normal|shortcut|gap|difference|minus|vs)\\b)"
+      expected: {source: fixture, key: spread_option_5y_strike50bp_rho60_copula_premium_bp}
+      unit: bp
+    - label_match: "^(?=.*\\b(normal|shortcut)\\b)(?!.*\\b(copula|gap|difference|minus|vs)\\b)"
+      expected: {source: fixture, key: spread_option_5y_strike50bp_rho60_normal_premium_bp}
+      unit: bp
+    - label_match: "\\b(gap|difference|minus)\\b"
+      expected: {source: fixture, key: spread_option_5y_strike50bp_rho60_gap_bp}
+      unit: bp
+      tolerance_abs: 0.1
+  trajectory:
+    must_call: [create_market_session, price_cms_spread_option]

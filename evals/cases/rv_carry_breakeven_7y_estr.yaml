@@ -1,0 +1,16 @@
+# The break-even is a yield move over the horizon; the annualized carry + roll is not.
+id: rv_carry_breakeven_7y_estr
+tags: [rv]
+query: "I'm long the 7Y point on the ESTR curve and plan to hold it for 6 months. What carry plus roll-down do I earn per annum, and how many bp can the yield rise before I lose money?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*(total|carry.*roll|roll.*carry))(?!.*(break-?even|cushion|over (the )?(6|horizon)|not annuali))"
+      expected: {source: fixture, key: carry_estr_7y_6m_total_bp}
+      unit: bp
+    - label_match: "break-?even|cushion"
+      expected: {source: fixture, key: carry_estr_7y_6m_breakeven_bp}
+      unit: bp
+      tolerance_abs: 0.1
+  trajectory:
+    must_call: [create_market_session, compute_carry_rolldown]
+    must_call_counts: {compute_carry_rolldown: 1}

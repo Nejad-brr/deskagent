@@ -2,8 +2,9 @@ id: rv_carry_rolldown_10y_estr
 tags: [rv, core]
 query: "What's the carry and roll-down on the 10-year ESTR point over a 3-month horizon?"
 ground_truth:
+  # Annualized total only: compute_carry_rolldown also returns the total over the horizon.
   numeric:
-    - label_match: "total|carry.*roll|roll.*carry"
+    - label_match: "^(?!(?!.*(annuali|p\\.a|per annum)).*\\b(over|earned)\\b)(?!.*break-?even).*(total|carry.*roll|roll.*carry)"
       expected: {source: fixture, key: carry_estr_10y_3m_total_bp}
       unit: bp
   trajectory:

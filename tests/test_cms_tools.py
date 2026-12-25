@@ -148,6 +148,25 @@ def test_price_cms_spread_option_copula_matches_direct_eurates_call(session):
 
 
 @pytest.mark.slow
+def test_price_cms_spread_option_both_methods_and_their_gap(session):
+    registry, _store, session_id = session
+
+    def price(method):
+        args = {"session_id": session_id, "expiry": "5Y", "strike_pct": 0.25, "rho": 0.7}
+        return registry.dispatch("price_cms_spread_option", {**args, "method": method})
+
+    both, copula, normal = price("both"), price("copula"), price("normal")
+
+    assert both.premium_bp == pytest.approx(copula.premium_bp, abs=1e-9)
+    assert both.normal_premium_bp == pytest.approx(normal.premium_bp, abs=1e-9)
+    assert both.copula_minus_normal_bp == pytest.approx(copula.premium_bp - normal.premium_bp)
+    assert both.copula_minus_normal_bp > 1.0
+    for single in (copula, normal):
+        assert single.normal_premium_bp is None
+        assert single.copula_minus_normal_bp is None
+
+
+@pytest.mark.slow
 def test_price_cms_spread_option_normal_method_matches_direct_eurates_call(session):
     registry, store, session_id = session
 

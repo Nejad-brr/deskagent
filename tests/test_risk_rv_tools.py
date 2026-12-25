@@ -534,6 +534,28 @@ def test_carry_rolldown_matches_direct_eurates_call(session, curve):
     assert result.total_bp == pytest.approx(expected["total_pa_bp"], abs=1e-10)
 
 
+@pytest.mark.slow
+@pytest.mark.parametrize("maturity, years, months", [("10Y", 10.0, 3), ("2Y", 2.0, 1)])
+def test_carry_breakeven_wipes_out_the_position(session, maturity, years, months):
+    """Reprice the aged zero-coupon bond at the break-even yield: nothing is left after funding.
+
+    The Euribor 2Y point has negative carry plus roll, so it covers the negative sign.
+    """
+    registry, store, session_id = session
+    args = {"session_id": session_id, "curve": "euribor6m", "maturity": maturity}
+    result = registry.dispatch("compute_carry_rolldown", {**args, "horizon_months": months})
+
+    handles, horizon = store.get_handles(session_id), months / 12
+    curve, day = handles.euribor_curve, store.get(session_id).valuation_date
+    funding = curve.zero_rate(add_tenor(day, "6M"))
+    aged_yield = curve.zero_rate(years - horizon) + result.breakeven_yield_rise_bp / 1e4
+    log_return = curve.zero_rate(years) * years - aged_yield * (years - horizon)
+
+    assert log_return - funding * horizon == pytest.approx(0.0, abs=1e-12)
+    assert result.total_over_horizon_bp == pytest.approx(result.total_bp * horizon)
+    assert (result.breakeven_yield_rise_bp > 0) == (result.total_bp > 0)
+
+
 def test_carry_rolldown_unknown_session_returns_tool_error(registry_and_store):
     registry, _store = registry_and_store
 

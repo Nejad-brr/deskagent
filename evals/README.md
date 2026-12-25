@@ -132,7 +132,7 @@ python -m evals.run --tags core
 # Run a specific set of cases by id:
 python -m evals.run --cases lookup_estr_zero_rates_multi_tenor,pricing_steepener_reference_demo
 
-# Run everything (47 cases, including the 5-case holdout set -- see
+# Run everything (49 cases, including the 5-case holdout set -- see
 # "Holdout set" below) -- concurrent "batch mode" (worker pool over the
 # standard API; NOT the Anthropic Message Batches API -- see evals/run.py's
 # module docstring for why the multi-turn agent loop can't use that API):
@@ -235,7 +235,7 @@ already-collected notes, same spirit as `--regrade` itself.
 
 ## Final baseline run (Ticket T21)
 
-> Historical: written for the 41-case portfolio. The suite now has 47 cases (42 tuned + 5
+> Historical: written for the 41-case portfolio. The suite now has 49 cases (44 tuned + 5
 > holdout); the command and the scorecard structure still apply, with a `trade` row.
 
 The command to reproduce the full 41-case portfolio, including the holdout set, exactly

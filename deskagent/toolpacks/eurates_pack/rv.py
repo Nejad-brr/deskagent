@@ -63,10 +63,18 @@ class ComputeCarryRolldown(Tool):
     the '1W' OIS quote for curve='estr') -- not a separate tool input; see
     `_funding_rate`'s docstring. All outputs are annualized (per annum), in
     bp -- see `eurates.rv.carry`'s module docstring for the full
-    carry/roll-down decomposition.
+    carry/roll-down decomposition -- except the last two:
+    `total_over_horizon_bp` is the same total earned over the horizon, not
+    annualized, and `breakeven_yield_rise_bp` is how far the yield of the
+    point (aged by the horizon) can rise by the end of the horizon before
+    that total is wiped out: total_over_horizon_bp / (maturity - horizon).
+    It is exact for a zero-coupon bond. Negative: the yield must FALL by
+    that much just to break even.
 
     When to use: to answer "is holding the 10Y point worth it" / "what's the
-    roll-down of the 10Y" questions.
+    roll-down of the 10Y" / "how much can yields back up before I lose money"
+    questions. breakeven_yield_rise_bp, not total_bp, is the figure to set
+    against a cheap/rich residual or a yield view: both are yield moves.
     When NOT to use: don't use this for a relative-value comparison against
     a smoothed curve (use analyze_rv_curve mode='nss_fit') or for a
     butterfly (mode='pca_butterfly', not available in v1 -- see that tool's
@@ -77,14 +85,19 @@ class ComputeCarryRolldown(Tool):
                   horizon_months=3))
         # -> Output(session_id="base-a1b2c3d4", curve="estr", maturity="10Y",
         #           horizon_months=3, carry_bp=18.2, rolldown_bp=6.4,
-        #           total_bp=24.6, meta=ToolMeta(compute_ms=...))
+        #           total_bp=24.6, total_over_horizon_bp=6.15,
+        #           breakeven_yield_rise_bp=0.63, meta=ToolMeta(compute_ms=...))
     """
 
     name = "compute_carry_rolldown"
     description = (
         "Annualized carry and roll-down (bp per annum), assuming the curve does not move over "
         "horizon_months, of a point on the ESTR or Euribor 6M zero curve. The financing rate "
-        "is the same curve's own shortest calibration pillar. Returns "
+        "is the same curve's own shortest calibration pillar. total_over_horizon_bp is the total "
+        "actually earned over the horizon, not annualized. breakeven_yield_rise_bp is the rise "
+        "in the point's yield, by the end of the horizon, that wipes that total out (negative = "
+        "the yield must fall to break even). Compare breakeven_yield_rise_bp, never the "
+        "annualized total_bp, with an analyze_rv_curve residual or a yield view. Returns "
         "ToolError(code='UNKNOWN_SESSION') for an unknown session_id, or code='VALIDATION' for "
         "an unparseable maturity or a horizon_months not strictly between 0 and the maturity."
     )
@@ -107,6 +120,8 @@ class ComputeCarryRolldown(Tool):
         carry_bp: float
         rolldown_bp: float
         total_bp: float
+        total_over_horizon_bp: float
+        breakeven_yield_rise_bp: float
         meta: ToolMeta
 
     def __init__(self, store: SessionStore):
@@ -150,6 +165,7 @@ class ComputeCarryRolldown(Tool):
                 hint="horizon_months must be strictly between 0 and the maturity, in months",
             )
 
+        total_over_horizon_bp = result["total"] * 1e4
         return ComputeCarryRolldown.Output(
             session_id=input.session_id,
             curve=input.curve,
@@ -158,6 +174,8 @@ class ComputeCarryRolldown(Tool):
             carry_bp=result["carry_pa_bp"],
             rolldown_bp=result["rolldown_pa_bp"],
             total_bp=result["total_pa_bp"],
+            total_over_horizon_bp=total_over_horizon_bp,
+            breakeven_yield_rise_bp=total_over_horizon_bp / (maturity_years - horizon_years),
             meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
         )
 

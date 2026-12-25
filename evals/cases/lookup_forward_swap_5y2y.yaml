@@ -7,7 +7,7 @@ ground_truth:
   # confirmed ambiguous on 1/3 traces (the other two happened not to register
   # an annuity claim, but the collision is real, not trace-specific).
   numeric:
-    - label_match: "(?=.*forward)(?=.*\\b2y\\b)(?=.*\\brate\\b)"
+    - label_match: "(?=.*forward)(?=.*(?<!\\d)2y\\b)(?=.*\\brate\\b)"
       expected: {source: fixture, key: fwd_swap_5y2y_pct}
       unit: pct
   trajectory:

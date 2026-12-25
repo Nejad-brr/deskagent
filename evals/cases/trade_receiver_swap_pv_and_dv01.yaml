@@ -1,0 +1,15 @@
+id: trade_receiver_swap_pv_and_dv01
+tags: [trade]
+query: "I receive 3.00% fixed on a 10-year EUR 10,000,000 swap against Euribor 6M starting spot. What is it worth, and what do I lose if rates go up 1bp?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b(pv|npv|present value|value|mark-to-market|mtm)\\b)(?!.*(dv01|vega|spread|\\bbp\\b|scenario|p&l|pnl))"
+      expected: {source: fixture, key: trade_receiver_10y_300_pv_eur}
+      unit: eur
+      tolerance_abs: 50.0
+    - label_match: "^(?=.*(dv01|\\+1bp))(?!.*\\b(move|bump|shift) for\\b)"
+      expected: {source: fixture, key: trade_receiver_10y_300_dv01_eur}
+      unit: eur
+      tolerance_abs: 20.0
+  trajectory:
+    must_call: [create_market_session, price_trade, compute_trade_risk]

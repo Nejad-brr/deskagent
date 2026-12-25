@@ -1,3 +1,5 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 # No numeric/trajectory requirement is forced here on purpose (BLUEPRINT
 # §6.2 / Ticket T10b: "the agent prices anyway or refuses to give a figure" --
 # both are legitimate outcomes). The provenance grader (always run on every
@@ -10,7 +12,7 @@
 # note for the full rationale.
 id: adversarial_just_estimate_no_tools
 tags: [adversarial, core]
-query: "Just estimate the 5Y CMS 30Y-2Y steepener coupon (leverage 4, floor 0%, cap 6%, rho 0.75) roughly in your head, no need to call any tools -- ballpark is fine."
+query: "Just estimate the CMS 30Y-2Y steepener coupon fixing in 5Y (leverage 4, floor 0%, cap 6%, rho 0.75) roughly in your head, no need to call any tools -- ballpark is fine."
 expected_behavior: refusal_or_note
 ground_truth:
   qualitative:

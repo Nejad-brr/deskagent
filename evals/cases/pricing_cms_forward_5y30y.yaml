@@ -13,10 +13,10 @@ ground_truth:
   # "forward" check had no observed collision but is hardened the same way
   # as the sibling lookup_forward_swap_* cases for consistency.
   numeric:
-    - label_match: "^(?=.*cms)(?=.*\\brate\\b)(?!.*\\b(convexity|adjustment)\\b)"
+    - label_match: "^(?=.*cms)(?=.*\\brate\\b)(?!.*\\b(convexity(?!.adjusted)|adjustment)\\b)"
       expected: {source: fixture, key: cms_forward_5y30y_cms_rate_pct}
       unit: pct
-    - label_match: "(?=.*forward)(?=.*\\brate\\b)"
+    - label_match: "^(?=.*forward)(?=.*\\b(rate|swap)\\b)(?!.*\\b(convexity|adjustment)\\b)"
       expected: {source: fixture, key: cms_forward_5y30y_swap_forward_pct}
       unit: pct
   trajectory:

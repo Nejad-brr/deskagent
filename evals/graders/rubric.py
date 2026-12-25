@@ -162,11 +162,20 @@ class RubricRequest:
     note: DeskNote
 
 
+#: The verdict at the start of a response whose JSON does not parse (cut at `max_tokens`
+#: inside the rationale, stray quote, text after the object). The prompt puts `score`
+#: first, so by then the verdict is complete; only the explanation is damaged.
+_LEADING_SCORE_RE = re.compile(
+    r'\{\s*"score"\s*:\s*([012])\s*,\s*"rationale"\s*:\s*"(.*)', re.DOTALL
+)
+
+
 def parse_score(text: str) -> tuple[int | None, str]:
     """Extract (score, rationale) from the grader model's response text. Never raises.
 
     Defensive the same way core/loop.py's DeskNote JSON extraction is:
-    strips a markdown fence if present. An ungradeable grader response --
+    strips a markdown fence if present, and keeps a complete leading verdict
+    when only the rationale is damaged (`_LEADING_SCORE_RE`). An ungradeable grader response --
     unparseable JSON, or a score outside {0, 1, 2} -- returns `score=None`
     with the raw text (or the offending value) as the rationale: a grading
     *failure* must read as an explicit error, never as a passing or failing
@@ -182,6 +191,8 @@ def parse_score(text: str) -> tuple[int | None, str]:
         score = int(data["score"])
         rationale = str(data.get("rationale", ""))
     except (json.JSONDecodeError, KeyError, TypeError, ValueError):
+        if leading := _LEADING_SCORE_RE.match(candidate):
+            return int(leading.group(1)), f"{leading.group(2)[:200]} [rationale damaged]"
         return None, f"could not parse grader response: {stripped[:200]!r}"
     if score not in (0, 1, 2):
         return None, f"grader returned out-of-range score {score!r}: {rationale}"

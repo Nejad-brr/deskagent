@@ -1,0 +1,13 @@
+id: trade_payer_swaption_otm_premium
+tags: [trade]
+query: "Premium in bp of notional for a bought 5y10y payer swaption struck 50bp above the forward, EUR 10,000,000? Give me the strike too."
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*(premium|\\bpv\\b))(?=.*(\\b|_)bp\\b)"
+      expected: {source: fixture, key: trade_payer_5y10y_otm50_premium_bp}
+      unit: bp
+    - label_match: "^(?=.*\\bstrike\\b)(?!.*(premium|\\bpv\\b|vol|offset))"
+      expected: {source: fixture, key: trade_payer_5y10y_otm50_strike_pct}
+      unit: pct
+  trajectory:
+    must_call: [create_market_session, price_trade]

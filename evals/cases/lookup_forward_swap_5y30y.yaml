@@ -6,7 +6,7 @@ ground_truth:
   # family as lookup_forward_swap_5y2y's sibling case (a "...forward swap
   # annuity" claim also matches bare tenor+"forward").
   numeric:
-    - label_match: "(?=.*forward)(?=.*\\b30y\\b)(?=.*\\brate\\b)"
+    - label_match: "(?=.*forward)(?=.*(?<!\\d)30y\\b)(?=.*\\brate\\b)"
       expected: {source: fixture, key: fwd_swap_5y30y_pct}
       unit: pct
   trajectory:

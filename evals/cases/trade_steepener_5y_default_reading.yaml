@@ -1,0 +1,23 @@
+# The same words the single-coupon cases used to have: with no mention of a fixing or an
+# expiry, a "5Y steepener" is a 5-year trade (system_v3, ADR-008).
+id: trade_steepener_5y_default_reading
+tags: [trade, core]
+query: "Price the 5Y CMS 30Y-2Y steepener, rho 0.75"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*\\b(pv|npv|present value|value|mark-to-market|mtm)\\b)(?!.*(dv01|vega|spread|\\bbp\\b|scenario|p&l|pnl))"
+      expected: {source: fixture, key: trade_steepener_5y_pv_eur}
+      unit: eur
+      tolerance_abs: 100.0
+  trajectory:
+    must_call: [create_market_session, price_trade]
+    must_not_call: [price_steepener_coupon]
+  qualitative:
+    rubric: >
+      The note must make clear that it prices a whole 5-year trade (not one coupon fixing in
+      5 years) and from which side (receiving the CMS coupon). If it comments on the
+      break-even spread of about -6bp, the direction must be right: the side receiving the CMS
+      coupon should pay 6bp LESS than Euribor flat. Score 0 if the reader cannot tell a trade
+      from a single coupon, or if the note says that side pays or gives up those 6bp; 1 if
+      only one of trade and side is clear; 2 if both are.
+    min_score: 1

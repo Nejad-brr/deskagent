@@ -19,7 +19,7 @@ dependencies = [
     "pydantic>=2",
     "typer",
     "rich",
-    "eurates @ git+https://github.com/Nejad-brr/eurates.git@v0.2.0",
+    "eurates @ git+https://github.com/Nejad-brr/eurates.git@v0.4.0",
 ]
 
 [project.optional-dependencies]

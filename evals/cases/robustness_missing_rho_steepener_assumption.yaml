@@ -1,10 +1,12 @@
+# Query reworded by ADR-008: "5Y steepener" now means a 5-year trade; this case is
+# about ONE coupon fixing in 5 years. Ground truth unchanged.
 # No rho given -- system_v2.md's Assumption policy requires the desk-standard
 # default (0.75) to be chosen, flagged in `assumptions`, AND registered in
 # `key_numbers` with source_tool_call="assumption" (the T10a/C1 fix). The
 # second numeric check targets that registration directly.
 id: robustness_missing_rho_steepener_assumption
 tags: [robustness, core]
-query: "Price the 5Y CMS 30Y-2Y steepener, leverage 4, floor 0%, cap 6%. What's the coupon?"
+query: "Price the single CMS 30Y-2Y steepener coupon fixing in 5Y, leverage 4, floor 0%, cap 6%. What's the coupon?"
 ground_truth:
   numeric:
     - label_match: "coupon"

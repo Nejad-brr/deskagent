@@ -40,6 +40,10 @@
     "holdout_spread_option_5y_strike25bp_rho70_copula_premium_bp": 69.59807970868856,
     "holdout_spread_option_5y_strike25bp_rho70_normal_premium_bp": 63.774920008695105,
     "holdout_steepener_5y_parallel_dv01_eur": -48.3179099830533,
+    "holdout_trades_7y_receiver_dv01_eur": -6537.835449924314,
+    "holdout_trades_7y_receiver_pv_eur": 257590.58756889636,
+    "holdout_trades_7y_steepener_dv01_eur": -6454.000022976659,
+    "holdout_trades_7y_steepener_pv_eur": -351380.21335244784,
     "holdout_twist_estr_zero_10y_pct": 2.2653869206045933,
     "holdout_twist_estr_zero_2y_pct": 2.0158747154441814,
     "holdout_twist_estr_zero_30y_pct": 2.700181417768089,
@@ -85,6 +89,18 @@
     "swap_10y_irs_krd_own_pillar_eur": 8869.915890847691,
     "swap_10y_irs_parallel_dv01_eur": 8865.21857049118,
     "swap_10y_irs_sum_krd_eur": 8869.915890983402,
-    "swap_estr_10y_ois_krd_own_pillar_eur": 8998.631413030198
+    "swap_estr_10y_ois_krd_own_pillar_eur": 8998.631413030198,
+    "trade_cms10_swap_10y_fair_spread_bp": 39.86266162132557,
+    "trade_payer_5y10y_otm50_premium_bp": 394.6964464000854,
+    "trade_payer_5y10y_otm50_strike_pct": 3.301559253517769,
+    "trade_receiver_10y_300_dv01_eur": -9114.176549369586,
+    "trade_receiver_10y_300_pv_eur": 470105.5422145114,
+    "trade_steepener_10y_correlation_eur": -8671.94113416737,
+    "trade_steepener_10y_dv01_eur": -9119.407012195094,
+    "trade_steepener_10y_up25_steeper50_pnl_eur": 845469.9421593815,
+    "trade_steepener_10y_up25_steeper50_slope_pnl_eur": 1078570.7464832372,
+    "trade_steepener_10y_vega_eur": 17431.212135749636,
+    "trade_steepener_5y_fair_spread_bp": -5.963548090131258,
+    "trade_steepener_5y_pv_eur": -28634.681193374097
   }
 }

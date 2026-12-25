@@ -23,8 +23,12 @@ Four design principles run through every part of this repo (`BLUEPRINT.md` §1.2
 ## A concrete example
 
 ```
-deskagent ask "Price the 5Y CMS 30Y-2Y steepener, rho 0.75"
+deskagent ask "Price the single CMS 30Y-2Y steepener coupon fixing in 5Y, rho 0.75"
 ```
+
+> Since `system_v3`, "the 5Y steepener" means a whole 5-year trade, priced in EUR by
+> `price_trade` ([ADR-008](docs/decisions/ADR-008-whole-trades-and-public-data.md)). The run
+> below predates that and shows the single-coupon tools.
 
 Tool trajectory (from a real run, `evals/runs/20260711T143940Z/pricing_steepener_reference_demo.jsonl`):
 
@@ -60,7 +64,34 @@ provenance grader checks mechanically rather than trusting the prose.
 
 ## Scorecard headline
 
-From the current baseline (`system_v2`, post-ADR-004 flat tool inputs), full 41-case
+Current agent: `system_v5` on `claude-sonnet-5-6`, 42 cases, $1.12, median 12 s per case. These
+cases were used to tune the prompt and the graders' label patterns, so read this table as a
+regression check, not as an unbiased score; the holdout result is below it.
+
+| tag | n | numeric acc. | trajectory validity | unsupported-number rate |
+|---|---|---|---|---|
+| adversarial | 3 | 100.0% | 100.0% | 0.0% |
+| core | 12 | 100.0% | 100.0% | 4.8% |
+| lookup | 5 | 100.0% | 100.0% | 6.7% |
+| pricing | 5 | 90.0% | 100.0% | 0.0% |
+| risk | 5 | 100.0% | 100.0% | 17.7% |
+| robustness | 5 | 100.0% | 100.0% | 0.0% |
+| rv | 5 | 100.0% | 100.0% | 0.0% |
+| scenario | 8 | 100.0% | 100.0% | 0.6% |
+| trade | 6 | 100.0% | 100.0% | 10.6% |
+
+Holdout set, 5 cases run once: numeric acc. 60.0%, trajectory validity 100.0%, unsupported-number
+rate 10.1%, refusal 100.0%. Every figure matches its reference; the two numeric failures are
+labels the grader does not recognise, left as they are because holdout cases are never re-tuned.
+
+In the table, the one numeric failure is a label the grader does not recognise; the figure is right. The 13
+unsupported numbers were read one by one: units ("per +1bp") and wording, no invented figure. See
+`deskagent/prompts/CHANGELOG.md` and [ADR-002](docs/decisions/ADR-002-model-routing.md).
+
+The rest of this section is `system_v2` on `eurates` 0.1.0, kept for the record; it does not
+describe the current agent.
+
+From the last baseline (`system_v2`, post-ADR-004 flat tool inputs), full 41-case
 portfolio (36 tuned cases + the 5-case holdout set, reported separately — see below),
 Sonnet, graders current through Ticket T24:
 
@@ -88,8 +119,7 @@ see that file's own superseded-notice header).
 markdown tables without a matching `key_numbers` entry — sits at 15-38% across most tags,
 well above the ≤2% target in `BLUEPRINT.md` §1.5. The dominant cause is understood (tool
 output restated in a table without being individually registered as a claim) and the fix
-is a prompt change, not a grader change — deferred to a `system_v3` under `CLAUDE.md`
-rule 2, not improvised here.
+was not the prompt (`system_v5` asked for it without effect) but the model, see the first table.
 
 ## Architecture
 
@@ -130,13 +160,15 @@ by confidence),
 [ADR-004](docs/decisions/ADR-004-flat-tool-inputs.md) (the tool-input schema fix that took
 8 blocked eval cases to 8/8 live successes), and
 [ADR-005](docs/decisions/ADR-005-trace-provenance-check.md) (closing the `key_numbers`
-trace-fabrication gap D1/D1.1 left open), and
+trace-fabrication gap D1/D1.1 left open),
 [ADR-006](docs/decisions/ADR-006-rubric-grader-sync-transport.md) (rubric grader defaults
 to the standard API, not the Message Batches API, which measured 7.5+ hours of latency for
-a single request), and
+a single request),
 [ADR-007](docs/decisions/ADR-007-rubric-refusal-direction-not-penalized.md) (rubric grader
 must not penalize a decline for naming a withheld result's direction, found while writing
-the final baseline scorecard).
+the final baseline scorecard), and
+[ADR-008](docs/decisions/ADR-008-whole-trades-and-public-data.md) (whole-trade tools and
+an optional public market source).
 
 ## Quickstart
 
@@ -174,9 +206,11 @@ mode, `--regrade`, `--provenance-debug`).
 Deliberate v1 scope cuts (`BLUEPRINT.md` §1.4):
 
 - **No RAG / document ingestion.** Different skill, different project.
-- **No live market data.** Synthetic market only (`eurates.data.synthetic`), which is a
-  *requirement* for reproducible evals, not a shortcut.
-- **`eurates` is pinned to a tag** (`pyproject.toml`, currently `v0.2.0`). The fixtures
+- **Synthetic market by default** (`eurates.data.synthetic`), a *requirement* for
+  reproducible evals. Ask explicitly for real data and the agent loads curves from free
+  public sources: indicative levels, a day or two old, with vols that remain synthetic.
+- **No callable, running or amortising trades.**
+- **`eurates` is pinned to a tag** (`pyproject.toml`, currently `v0.4.0`). The fixtures
   under `evals/fixtures/` and every committed scorecard were generated against that exact
   version. Bumping the pin is not a routine dependency update: it invalidates ground
   truth, so it must be followed by `python -m evals.fixtures.build` and a freshly dated,

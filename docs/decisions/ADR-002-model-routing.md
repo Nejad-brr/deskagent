@@ -4,6 +4,10 @@
 
 Accepted (Ticket T16; originally scoped as BLUEPRINT.md's Ticket T12).
 
+Updated 2026-12-25: the default is now `claude-sonnet-5-6`. The policy (Sonnet by default, Opus
+behind a flag, Haiku for rubrics) is unchanged; see "Update" at the end. The sections in between
+describe the original choice.
+
 ## Context
 
 Three distinct jobs in this system need an LLM, and they aren't the same job:
@@ -71,3 +75,26 @@ trajectory accuracy drops below that bar; it isn't there yet.
   — grading a rubric and orchestrating a pricing sequence are different jobs with
   different capability floors, and conflating them would hide the actual cost driver
   (agent loop token volume dominates; grading is a small, fixed-shape task per case).
+
+## Update (2026-12-25): `claude-sonnet-5-6` replaces `claude-sonnet-4-6`
+
+Same prompt (`system_v5`), same 42 non-holdout cases, same graders:
+
+| | `claude-sonnet-4-6` | `claude-sonnet-5-6` |
+|---|---|---|
+| Run | `20261224T181440Z` | `20261225T104141Z` |
+| Wrong registered figures | 0 | 0 |
+| Unsupported numbers flagged | 87 | 13, all grader noise |
+| Notes with a wrong statement (found by reading) | at least 3 | 0 |
+| Cost | $1.88 | $1.12 |
+| Median time per case | 24 s | 12 s |
+
+The wrong statements are the reason for the change, for example CMS30 at 3.06% "below" CMS2 at
+2.67%. Scores did not show them, and two prompt versions did not remove them.
+
+Limits: one run per model, on the synthetic market, and on cases used to tune the prompt and the
+label patterns. The holdout set was run once on the new
+model only (numeric 60%, both failures being labels; every figure is right). The model always thinks before answering, and
+those tokens count against `max_output_tokens_per_call`; the longest answer took 2,665 of 4,000.
+A model without a price in `tracing/pricing.py` is still costed at `claude-sonnet-4-6` prices, so
+the cost budget is no looser than before.

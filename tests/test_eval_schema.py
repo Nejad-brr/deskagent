@@ -12,6 +12,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from evals.run import load_fixtures
 from evals.schema import (
     CASES_DIR,
     DEFAULT_TOLERANCE_ABS,
@@ -231,7 +232,9 @@ def test_committed_cases_all_load_and_split_by_tag():
     # holdout case's spec is ever adjusted after seeing its result -- that
     # would itself violate the rule).
     cases = load_cases(CASES_DIR)
-    assert len(cases) == 41
+    # ADR-008 added 6 `trade` cases and replaced two holdout cases whose premise the
+    # whole-trade tools made false (kept under evals/cases/retired/).
+    assert len(cases) == 47
 
     by_tag = {
         "lookup": 5,
@@ -242,9 +245,17 @@ def test_committed_cases_all_load_and_split_by_tag():
         "robustness": 5,
         "adversarial": 3,
         "holdout": 5,
+        "trade": 6,
     }
     for tag, expected_count in by_tag.items():
         matching = [c for c in cases if tag in c.tags]
         assert len(matching) == expected_count, tag
 
     assert len({c.id for c in cases}) == len(cases)  # all ids unique
+
+
+def test_implied_correlation_query_quotes_the_current_reference_premium():
+    """The premium is typed in the query, so a pricer change can leave it stale."""
+    [case] = load_cases(CASES_DIR, ids=["pricing_implied_correlation_roundtrip"])
+    premium_bp = load_fixtures()["spread_option_5y_strike0_rho65_copula_premium_bp"]
+    assert f"{premium_bp:.1f}bp" in case.query

@@ -26,6 +26,7 @@ from eurates.instruments.swaption import make_swaption
 from pydantic import BaseModel, ConfigDict, Field
 
 from deskagent.registry.base import Tool, ToolError
+from deskagent.toolpacks.eurates_pack.public import SYNTHETIC_MARKET_WARNING, load_public_session
 from deskagent.toolpacks.eurates_pack.session import (
     CurveShift,
     MarketSession,
@@ -90,6 +91,11 @@ class CreateMarketSession(Tool):
     exactly once per session and caches the resulting handles in the
     session store, so downstream tools reading this session never rebuild.
 
+    `source="public"` builds the curves from free public data (DTCC trade
+    reports, Euribor 6M and ESTR fixings) and puts the synthetic vol grid on
+    top, since no free source quotes EUR vols. Files are cached locally in a
+    gitignored folder.
+
     When to use: at the start of a query, once, to get a session_id to work
     with — unless the conversation already gave you one from an earlier
     create_market_session or run_curve_scenario (Ticket T5) call.
@@ -103,21 +109,26 @@ class CreateMarketSession(Tool):
         # -> Output(session_id="base-a1b2c3d4", valuation_date=date(2026, 7, 3),
         #           curves_built=["estr", "euribor6m"], cube_nodes_calibrated=30,
         #           curve_reprice_error_bp=2.5e-12, cube_fit_error_bp=1.6e-13,
+        #           data_warnings=["synthetic demo market, not real levels"],
         #           meta=ToolMeta(compute_ms=...))
     """
 
     name = "create_market_session"
     description = (
         "Bootstrap the ESTR and Euribor 6M curves and calibrate the swaption vol cube, "
-        "returning a session_id required by every other tool. Call once per query; "
-        "only source='synthetic' is available in v1 (source='csv' returns a "
-        "NOT_IMPLEMENTED error)."
+        "returning a session_id required by every other tool. Call once per query. "
+        "source='synthetic' (default) is a fixed demo market. source='public' downloads real "
+        "EUR curves (medians of publicly reported trades, fixings) for valuation_date, or for "
+        "the latest complete day if omitted: use it ONLY when the user explicitly asks for "
+        "real, live or public market data. Its vols stay SYNTHETIC -- state that as a caveat, "
+        "with data_warnings. Returns ToolError(code='DATA_UNAVAILABLE') if that day cannot be "
+        "loaded; source='csv' returns NOT_IMPLEMENTED."
     )
 
     class Input(BaseModel):
         model_config = ConfigDict(extra="forbid")
 
-        source: Literal["synthetic", "csv"] = "synthetic"
+        source: Literal["synthetic", "csv", "public"] = "synthetic"
         valuation_date: date | None = None
         csv_dir: str | None = None
 
@@ -130,6 +141,7 @@ class CreateMarketSession(Tool):
         cube_nodes_calibrated: int
         curve_reprice_error_bp: float
         cube_fit_error_bp: float
+        data_warnings: list[str]
         meta: ToolMeta
 
     def __init__(self, store: SessionStore):
@@ -142,8 +154,10 @@ class CreateMarketSession(Tool):
             return ToolError(
                 code="NOT_IMPLEMENTED",
                 message="source='csv' is not implemented",
-                hint="only source='synthetic' is available in v1",
+                hint="use source='synthetic', or source='public' for real curves",
             )
+        if input.source == "public":
+            return self._run_public(input.valuation_date, start)
 
         val_date = input.valuation_date or SAMPLE_VALUATION_DATE
         cube, quotes, estr, euribor = sample_swaption_market(val_date)
@@ -156,7 +170,12 @@ class CreateMarketSession(Tool):
         cube_fit_error_bp = _max_cube_fit_error_bp(quotes)
 
         session_id = f"base-{uuid.uuid4().hex[:8]}"
-        session = MarketSession(session_id=session_id, valuation_date=val_date, source="synthetic")
+        session = MarketSession(
+            session_id=session_id,
+            valuation_date=val_date,
+            source="synthetic",
+            data_warnings=[SYNTHETIC_MARKET_WARNING],
+        )
         handles = SessionHandles(
             estr_curve=estr,
             euribor_curve=euribor,
@@ -175,6 +194,32 @@ class CreateMarketSession(Tool):
             cube_nodes_calibrated=len(cube.expiries) * len(cube.tenors),
             curve_reprice_error_bp=curve_reprice_error_bp,
             cube_fit_error_bp=cube_fit_error_bp,
+            data_warnings=session.data_warnings,
+            meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
+        )
+
+    def _run_public(self, day: date | None, start: float):
+        """Same output as run(), on curves loaded from public data."""
+        loaded = load_public_session(day)
+        if isinstance(loaded, ToolError):
+            return loaded
+        session, handles, cube_fit_error_bp = loaded
+        self._store.create(session, handles)
+        return CreateMarketSession.Output(
+            session_id=session.session_id,
+            valuation_date=session.valuation_date,
+            curves_built=["estr", "euribor6m"],
+            cube_nodes_calibrated=len(handles.cube.expiries) * len(handles.cube.tenors),
+            curve_reprice_error_bp=_max_curve_reprice_error_bp(
+                session.valuation_date,
+                handles.ois_quotes,
+                handles.depo_quotes,
+                handles.irs_quotes,
+                handles.estr_curve,
+                handles.euribor_curve,
+            ),
+            cube_fit_error_bp=cube_fit_error_bp,
+            data_warnings=session.data_warnings,
             meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
         )
 
@@ -217,9 +262,10 @@ class DescribeSession(Tool):
 
         session_id: str
         valuation_date: date
-        source: Literal["synthetic", "csv"]
+        source: Literal["synthetic", "csv", "public"]
         parent_id: str | None
         applied_shifts: list[CurveShift]
+        data_warnings: list[str]
         meta: ToolMeta
 
     def __init__(self, store: SessionStore):
@@ -243,6 +289,7 @@ class DescribeSession(Tool):
             source=session.source,
             parent_id=session.parent_id,
             applied_shifts=session.applied_shifts,
+            data_warnings=session.data_warnings,
             meta=ToolMeta(compute_ms=(time.perf_counter() - start) * 1000),
         )
 

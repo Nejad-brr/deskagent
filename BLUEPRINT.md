@@ -38,7 +38,7 @@ which every figure is traceable to a tool call.
 ### 1.3 In scope (v1)
 
 - Single-agent tool-use loop over the Anthropic Messages API.
-- 13 typed tools wrapping `eurates` (§4), operating on immutable market *sessions*.
+- Typed tools wrapping `eurates` (§4), operating on immutable market *sessions*.
 - Scenario engine: bump quotes → re-bootstrap → recalibrate → derived session.
 - Structured final output (desk note schema, §5.4) rendered to Markdown.
 - Eval harness: ~40 cases, deterministic numeric graders + trajectory checks + a small
@@ -51,6 +51,8 @@ which every figure is traceable to a tool call.
 - **No RAG / document ingestion.** Different skill, different project; would dilute the thesis.
 - **No live market data.** Synthetic market from `eurates.data.synthetic` (plus optional
   local CSVs, never committed) keeps runs reproducible — a *requirement* for evals.
+  Amended by [ADR-008](docs/decisions/ADR-008-whole-trades-and-public-data.md): real
+  public curves on explicit user request; evals stay synthetic.
 - **No multi-agent orchestration.** §3.2 justifies single-agent; multi-agent is v2 material
   only if evals demonstrate a need.
 - **No autonomous trading semantics.** The agent produces analysis, never "recommendations
@@ -160,7 +162,7 @@ planning-depth limits (record this in `docs/decisions/ADR-001-single-agent.md`).
 
 | Role | Model | Why |
 |---|---|---|
-| Agent loop (default) | `claude-sonnet-4-6` | Best cost/capability for tool orchestration |
+| Agent loop (default) | `claude-sonnet-5-6` (ADR-002, updated 2026-12-25) | Best cost/capability for tool orchestration |
 | Hard-mode flag `--model opus` | `claude-opus-4-8` | Measured on evals, used only if Sonnet's trajectory accuracy drops on multi-scenario cases |
 | Eval rubric grader | `claude-haiku-4-5-20251001` | Cheap; grading a note against a rubric is easy |
 
@@ -239,7 +241,7 @@ later without touching tools.
   object every time. `Output` may still nest a variant object freely (the model only reads
   it, never constructs it).
 
-### 4.3 The 13 tools (grounded in the actual eurates API)
+### 4.3 The tools (grounded in the actual eurates API)
 
 | # | Tool | Wraps (eurates) | Input (summary) | Output (summary) |
 |---|---|---|---|---|
@@ -256,6 +258,12 @@ later without touching tools.
 | 11 | `compute_key_rate_dv01` | `risk.delta.key_rate_dv01`, `parallel_dv01` | `session_id`, `kind∈{swap,steepener}` + that kind's fields flat at the root (curve/maturity, or expiry/leverage/floor_pct/cap_pct/rho) -- **not** a nested object, see ADR-004 | per-bucket DV01 table, parallel DV01 |
 | 12 | `compute_carry_rolldown` | `rv.carry.carry_rolldown` | `session_id`, `maturity`, `horizon_months` | `carry_bp`, `rolldown_bp`, `total_bp` |
 | 13 | `analyze_rv_curve` | `rv.nss.fit_nss`, `rv.pca.pca`, `butterfly_weights` | `session_id`, `mode∈{nss_fit, pca_butterfly}` + that mode's fields flat at the root (curve, or body_tenor/wing_tenors) -- **not** a nested `params` object, see ADR-004 | NSS residuals by tenor (cheap/rich) or PCA-neutral fly weights |
+| 14 | `get_curve_spreads` | `Curve.zero_rate` | `session_id`, curve, segments | spreads in bp (Ticket T10b) |
+| 15 | `price_trade` | `products.make_*`, `pv_eur` | `session_id`, `product`, `maturity`, `direction` + that product's fields, flat | `trade_id`, `pv_eur`, break-even rate or spread, warnings, coupons on request |
+| 16 | `compute_trade_risk` | `products.risk_summary`, `key_rate_ladder`, `vega_ladder` | `session_id`, `trade_id`, `include_ladder` | DV01, vega, correlation in EUR; top 8 buckets on request |
+| 17 | `run_trade_scenario` | `products.scenario_breakdown` | `session_id`, `trade_id`, parallel / slope / vol / correlation moves | P&L in EUR, total and by driver |
+
+Tools 15-17: [ADR-008](docs/decisions/ADR-008-whole-trades-and-public-data.md).
 
 Notes for the implementer:
 - Tool 10 is the only genuinely new engineering (the scenario engine). Reuse the

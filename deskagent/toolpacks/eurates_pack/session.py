@@ -5,13 +5,19 @@ in this same package (curves.py, and vol.py/cms.py/risk.py/rv.py in later
 tickets) — see CLAUDE.md's repository map.
 """
 
+import uuid
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
 from eurates.curves.curve import Curve
+from eurates.products import MarketQuotes
+from eurates.products.risk import Product
 from eurates.vol.cube import VolCube
 from pydantic import BaseModel, ConfigDict, Field
+
+#: Cap on the input-quality warnings a session or a trade can carry (CLAUDE.md rule 7).
+MAX_DATA_WARNINGS = 10
 
 
 class ToolMeta(BaseModel):
@@ -59,9 +65,10 @@ class MarketSession(BaseModel):
 
     session_id: str
     valuation_date: date
-    source: Literal["synthetic", "csv"]
+    source: Literal["synthetic", "csv", "public"]
     parent_id: str | None = None
     applied_shifts: list[CurveShift] = Field(default_factory=list)
+    data_warnings: list[str] = Field(default_factory=list, max_length=MAX_DATA_WARNINGS)
 
 
 @dataclass(frozen=True)
@@ -93,6 +100,12 @@ class SessionHandles:
     depo_quotes: dict[str, float]
     irs_quotes: dict[str, float]
 
+    def market_quotes(self, valuation_date: date) -> MarketQuotes:
+        """This market as eurates.products wants it, for whole-trade pricing and risk."""
+        return MarketQuotes(
+            valuation_date, self.ois_quotes, self.depo_quotes, self.irs_quotes, self.cube
+        )
+
 
 class SessionStore:
     """Process-local store of MarketSession metadata + runtime handles.
@@ -111,6 +124,7 @@ class SessionStore:
     def __init__(self) -> None:
         self._sessions: dict[str, MarketSession] = {}
         self._handles: dict[str, SessionHandles] = {}
+        self._trades: dict[str, Product] = {}
         self.build_count = 0
 
     def create(self, session: MarketSession, handles: SessionHandles) -> MarketSession:
@@ -131,6 +145,20 @@ class SessionStore:
     def exists(self, session_id: str) -> bool:
         """True if `session_id` is a known session."""
         return session_id in self._sessions
+
+    def add_trade(self, trade: Product) -> str:
+        """Keep a trade's terms and return the trade_id later tools refer to it by."""
+        trade_id = f"trd-{uuid.uuid4().hex[:8]}"
+        self._trades[trade_id] = trade
+        return trade_id
+
+    def get_trade(self, trade_id: str) -> Product | None:
+        """Look up a trade's terms, or None if unknown."""
+        return self._trades.get(trade_id)
+
+    def trade_ids(self) -> list[str]:
+        """All known trade ids, for ToolError hints."""
+        return list(self._trades.keys())
 
     def session_ids(self) -> list[str]:
         """All known session ids, for ToolError hints listing what's available."""

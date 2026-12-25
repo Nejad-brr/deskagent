@@ -232,6 +232,7 @@ class RunCurveScenario(Tool):
             source=session.source,
             parent_id=session.session_id,
             applied_shifts=input.shifts,
+            data_warnings=session.data_warnings,
         )
         new_handles = SessionHandles(
             estr_curve=estr,

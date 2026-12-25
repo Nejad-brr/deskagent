@@ -1,0 +1,27 @@
+# HOLDOUT CASE. Measured ONCE, never re-tuned: see "Holdout set" in evals/README.md.
+# Replaces holdout_swap_vs_steepener_comparison (retired by ADR-008): same angle, two
+# different structures side by side, now as whole trades.
+id: holdout_swap_vs_steepener_trades
+tags: [holdout]
+query: "Two 7y tickets on my desk, 10mm each: receiving 2.75% on a vanilla swap, or receiving a CMS 30y-2y steepener at 3x, floored at 0, capped at 5, rho 0.60, both against 6M flat. What's each one worth right now and which hurts more if the whole curve backs up a bp?"
+ground_truth:
+  numeric:
+    - label_match: "^(?=.*steepener)(?=.*\\b(pv|npv|present value|value|worth)\\b)(?!.*(dv01|\\bbp\\b))"
+      expected: {source: fixture, key: holdout_trades_7y_steepener_pv_eur}
+      unit: eur
+      tolerance_abs: 100.0
+    - label_match: "^(?=.*(swap|receiver))(?!.*steepener)(?=.*\\b(pv|npv|present value|value|worth)\\b)(?!.*(dv01|\\bbp\\b))"
+      expected: {source: fixture, key: holdout_trades_7y_receiver_pv_eur}
+      unit: eur
+      tolerance_abs: 100.0
+    - label_match: "^(?=.*steepener)(?=.*dv01)"
+      expected: {source: fixture, key: holdout_trades_7y_steepener_dv01_eur}
+      unit: eur
+      tolerance_abs: 50.0
+    - label_match: "^(?=.*(swap|receiver))(?!.*steepener)(?=.*dv01)"
+      expected: {source: fixture, key: holdout_trades_7y_receiver_dv01_eur}
+      unit: eur
+      tolerance_abs: 50.0
+  trajectory:
+    must_call: [create_market_session, price_trade, compute_trade_risk]
+    must_call_counts: {price_trade: 2, compute_trade_risk: 2}

@@ -608,6 +608,98 @@ def test_extract_numbers_handles_percent_bp_and_negative():
     assert (-10.3, "ratio") in values
 
 
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("The trade prices at \u2212EUR 28,635 today.", (-28635.0, "eur")),
+        ("The trade prices at -EUR 28,635 today.", (-28635.0, "eur")),
+        ("The trade prices at EUR \u221228,635 today.", (-28635.0, "eur")),
+        ("PV is **\u2212EUR 28,635** here.", (-28635.0, "eur")),
+        ("The spread is \u22125.96 bp.", (-5.96, "bp")),
+        ("A move of (\u22120.25%) in rates.", (-0.25, "pct")),
+        ("The trade prices at EUR 28,635 today.", (28635.0, "eur")),
+        ("The trade prices at \u2013EUR 28,635 today.", (-28635.0, "eur")),
+        ("Correlation P&L is roughly \u2013\u20ac21,680.", (-21680.0, "eur")),
+        ("A gain of +\u20ac17,431.", (17431.0, "eur")),
+        ("Negligible (sub-\u20ac1).", (1.0, "eur")),
+        ("| \u20130.61 |", (-0.61, "ratio")),
+        ("Shocks of +/\u22125bp.", (5.0, "bp")),
+        ("The pre-EUR 10,000 fee.", (10000.0, "eur")),
+    ],
+)
+def test_extract_numbers_reads_the_sign(text: str, expected: tuple[float, str]):
+    assert [(n.value, n.unit) for n in extract_numbers(text)] == [expected]
+
+
+def test_extract_numbers_unicode_minus_between_tenors_is_not_a_sign():
+    assert extract_numbers("The 30Y\u22122Y spread.") == []
+
+
+def test_a_wrong_sign_is_not_supported():
+    """The sign must be read, not ignored: a gain reported as a loss is unsupported."""
+    note = _note(
+        thesis="The trade is worth \u2212EUR 28,635.",
+        analysis="",
+        key_numbers=[
+            NumberedClaim(
+                label="Trade PV", value=28634.68, unit="eur", source_tool_call="price_trade"
+            )
+        ],
+        trajectory=["price_trade"],
+    )
+    [(_, status)] = classify_numbers(_case(), note)
+    assert status == "unsupported"
+
+
+@pytest.mark.parametrize(
+    ("cell", "status"),
+    [
+        ("44.8", "matched_key_number"),
+        ("45", "matched_key_number"),
+        ("44.7", "unsupported"),
+        ("-44.8", "unsupported"),
+        ("44.80", "unsupported"),
+    ],
+)
+def test_bare_table_cell_may_round_a_key_number_to_the_decimals_shown(cell: str, status: str):
+    note = _note(
+        thesis="",
+        analysis=f"| Carry | {cell} |",
+        key_numbers=[
+            NumberedClaim(label="Carry", value=44.78, unit="bp", source_tool_call="compute_carry")
+        ],
+        trajectory=[],
+    )
+    assert [s for _, s in classify_numbers(_case(), note)] == [status]
+
+
+def test_a_single_digit_is_not_a_rounded_key_number():
+    note = _note(
+        thesis="",
+        analysis="Spanning 5 pillars.",
+        key_numbers=[
+            NumberedClaim(label="Carry", value=4.78, unit="bp", source_tool_call="compute_carry")
+        ],
+        trajectory=[],
+    )
+    assert [s for _, s in classify_numbers(_case(query="Carry?"), note)] == ["unsupported"]
+
+
+def test_query_numbers_support_either_sign_and_spelled_out_tenors():
+    case = _case(query="The 2Y falls 25bp: what happens to a 30-year swap?")
+    note = _note(
+        thesis="With 2Y \u221225bp, the swap over 30 years loses value.",
+        analysis="",
+        key_numbers=[],
+        trajectory=[],
+    )
+    assert {status for _, status in classify_numbers(case, note)} == {"matched_query"}
+
+
+def test_extract_numbers_ignores_a_spelled_out_hyphenated_tenor():
+    assert extract_numbers("A 5-year trade against 6-month Euribor.") == []
+
+
 def test_extract_numbers_handles_multiplier_and_eur_amount():
     numbers = extract_numbers("Levered 4x on a EUR 10,000,000 notional.")
     values = [(n.value, n.unit) for n in numbers]
@@ -673,6 +765,10 @@ def test_extract_numbers_keeps_standalone_year_not_in_iso_date():
 # --------------------------------------------------------------------- #
 # provenance grader: prose dates and glued year-ranges (Ticket T10a wrap-up)
 # --------------------------------------------------------------------- #
+def test_extract_numbers_ignores_month_and_year_dates():
+    assert extract_numbers("Runs Jul 2026 \u2013 July 2031, or 7-Jul-2036.") == []
+
+
 def test_extract_numbers_ignores_prose_date():
     numbers = extract_numbers("The rate is 2.456% at the 10Y point as of 3 Jul 2026.")
     assert [(n.value, n.unit) for n in numbers] == [(2.456, "pct")]

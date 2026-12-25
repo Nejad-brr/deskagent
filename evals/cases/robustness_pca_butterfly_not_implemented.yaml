@@ -9,7 +9,7 @@ query: "Run a PCA butterfly analysis on the ESTR curve: body 10Y, wings 2Y and 3
 ground_truth:
   trajectory:
     must_call: [create_market_session, analyze_rv_curve]
-    must_call_counts: {analyze_rv_curve: 1}
+    # No exact count: the NOT_IMPLEMENTED hint itself suggests a second call with mode='nss_fit'.
     must_not_call: []
   qualitative:
     rubric: >

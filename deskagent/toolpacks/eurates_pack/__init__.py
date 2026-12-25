@@ -18,6 +18,8 @@ from deskagent.toolpacks.eurates_pack.risk import ComputeKeyRateDV01
 from deskagent.toolpacks.eurates_pack.rv import AnalyzeRvCurve, ComputeCarryRolldown
 from deskagent.toolpacks.eurates_pack.scenario import RunCurveScenario
 from deskagent.toolpacks.eurates_pack.session import SessionStore
+from deskagent.toolpacks.eurates_pack.trade_risk import ComputeTradeRisk, RunTradeScenario
+from deskagent.toolpacks.eurates_pack.trades import PriceTrade
 from deskagent.toolpacks.eurates_pack.vol import GetSmile
 
 
@@ -35,7 +37,9 @@ def register_eurates_tools(
     every tool of the v1 registry now exists. Ticket T10b adds a 14th tool,
     get_curve_spreads, so curve-segment spread questions (2s5s, 5s10s, 2s30s)
     have a tool result to cite instead of a mental subtraction of two
-    get_zero_rates outputs. All tools share one SessionStore — pass one in
+    get_zero_rates outputs. The whole-trade tools (price_trade,
+    compute_trade_risk, run_trade_scenario, ADR-008) work on complete trades
+    rather than single coupons. All tools share one SessionStore — pass one in
     explicitly (e.g. in tests, to assert on its build_count) or let this
     create a fresh one.
     """
@@ -54,4 +58,7 @@ def register_eurates_tools(
     registry.register(ComputeKeyRateDV01(store))
     registry.register(ComputeCarryRolldown(store))
     registry.register(AnalyzeRvCurve(store))
+    registry.register(PriceTrade(store))
+    registry.register(ComputeTradeRisk(store))
+    registry.register(RunTradeScenario(store))
     return store

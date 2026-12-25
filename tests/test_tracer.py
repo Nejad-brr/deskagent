@@ -293,7 +293,7 @@ def test_full_mocked_run_produces_all_four_event_types(tmp_path):
 
     run_start = events[0]
     assert run_start["query"] == "5Y rate?"
-    assert run_start["prompt_version"] == "system_v2"
+    assert run_start["prompt_version"] == "system_v5"
 
     tool_call = next(e for e in events if e["type"] == "tool_call")
     assert tool_call["name"] == "lookup_rate"

@@ -67,3 +67,115 @@ from `system_v1.md` to `system_v2.md`.
 Eval run: `evals/runs/20260709T153247Z` (all 10 cases, live, sonnet) —
 see `evals/scorecards/2026-07-09_v1_vs_v2_sonnet.md` for the full v1-vs-v2 comparison
 by case and by tag.
+
+## v3 — whole trades, market source, corrected example (ADR-008)
+
+Everything not listed here is v2 verbatim.
+
+1. New "Whole trades and single coupons" section: a request to price, value, risk or stress
+   a structure means the whole trade (`price_trade`, then `compute_trade_risk` /
+   `run_trade_scenario`). Single-coupon tools only when the question is about one coupon.
+   The note says which reading it took, and from which side the PV is signed.
+2. New "Market data" section: synthetic by default, `source="public"` on explicit request
+   only, no fallback from one to the other, tool warnings reported in `caveats`.
+3. Assumption policy: direction joins the inputs that may be assumed.
+4. Tool failures: callable, running or amortising trades and ESTR swap PVs are named as
+   unsupported.
+5. Tone example: 2.45% -> 3.35% came from `eurates` 0.1.0, which overpriced the steepener.
+   Now 2.27% -> 3.19%.
+
+The high unsupported-number rate of v2 is NOT addressed here, so that its next measurement
+isolates the changes above.
+
+Default prompt path switched to `system_v3.md`; `prompts/desk_defaults.py` mirrors it (the
+default values themselves are unchanged).
+
+Eval run: `evals/runs/20261224T174846Z`, one case only (`trade_steepener_5y_default_reading`):
+right price, three needless single-coupon calls, first answer cut at 4,000 tokens and
+rewritten, $0.19. Superseded by v4 before a full run.
+
+## v4 — only the calls the question needs, shorter notes
+
+Everything not listed here is v3 verbatim. Both changes answer the single v3 run above.
+
+1. "Whole trades and single coupons": a price needs `price_trade` alone; risk and scenario
+   tools only when asked for; no single-coupon tools to add colour to a whole trade.
+2. "Output": `analysis` is sized to the question and does not lay out whole tool outputs.
+
+Default prompt path switched to `system_v4.md`; defaults unchanged.
+
+Eval run: `evals/runs/20261224T175434Z`, one case only (`trade_steepener_5y_default_reading`):
+right price, no needless call, $0.05. The note read the -6bp break-even backwards; fixed in
+the `price_trade` description, not here.
+Full run without the holdout: `evals/runs/20261224T175845Z` (42 cases, $1.97), graded again in
+its `regrade_report.md` after grader and case-label fixes. Right tools in every graded case
+and no figure in `key_numbers` missing from the trace. Two numeric failures: a stale premium in
+the query (`pricing_implied_correlation_roundtrip`, answer right for the premium given) and
+the known label fragility of `pricing_steepener_coupon_decomposition_witness`.
+
+Open agent defects, for a v5:
+- extrapolates a unit sensitivity: "rho 0.75 to 1.00 would imply roughly -EUR 21,680"
+  (`trade_steepener_10y_risk`); the repriced move to 0.99 is -EUR 506,041;
+- explains a P&L or a Greek by a mechanism no tool showed (`trade_steepener_10y_scenario_pnl`);
+- prints tool tables without registering the figures (`rv_*`, SABR parameters). Part of that
+  count was the grader refusing 44.8 for a registered 44.78, fixed after this run.
+
+The holdout set has not been run on v4.
+
+## v5 — no scaled sensitivities, no unmeasured explanations
+
+Everything not listed here is v4 verbatim. Answers the defects of the v4 run above.
+
+1. "Never scale a sensitivity": a DV01, vega or correlation risk is one small move. A larger
+   move is a `run_trade_scenario` call, or no number.
+2. "Explain only what you measured": a scenario's split by driver is the explanation; no
+   mechanism unless a call isolates it.
+3. The break-even is quoted as a level, not as one side paying away or giving up a spread.
+4. "Output": a last check of every figure, table cells included, against `key_numbers`.
+
+Example figures are made up, and are not the answer to any eval case.
+
+Default prompt path switched to `system_v5.md`; defaults unchanged.
+
+Eval run without the holdout: `evals/runs/20261224T181440Z` (42 cases, $1.88).
+- Figures: every registered one is right. The two numeric failures are label matches
+  (`trade_steepener_5y_default_reading`, fixed after the run, and the decomposition witness).
+- Point 1 held: no scaled sensitivity in the trade and steepener notes.
+- Points 2 and 3 did not: "via discounting" is back in `trade_steepener_10y_scenario_pnl`, and
+  "the receiver gives up ~6bp" in `trade_steepener_5y_default_reading`, which the rubric
+  grader passed although its rubric says to score it 0.
+- Point 4 did not: 87 unsupported numbers against 83 for v4 under the same grader.
+- New: the thesis of `pricing_steepener_reference_demo` says CMS30 at 3.06% trades BELOW CMS2 at
+  2.67%. No grader sees it.
+
+Same prompt on `claude-sonnet-5-6`: `evals/runs/20261225T102558Z` (7 cases: the six `trade_*` and
+`pricing_steepener_reference_demo`). $0.30 at that model's prices; the report says $0.50 because
+the price table did not have it yet. Every figure is right. The two numeric failures were label
+patterns, fixed after the run. Three unsupported numbers, all grader noise ("+0.01 of rho",
+"you lose EUR 9,114"). None of the wrong sentences above came back, and no unmeasured mechanism.
+
+Then the 42 non-holdout cases on `claude-sonnet-5-6`: `evals/runs/20261225T104141Z`, $1.12 (v5 on
+`claude-sonnet-4-6`: $1.88), graded again in its `regrade_report.md`.
+- Every registered figure is right. Seven numeric failures were label patterns written around the
+  other model's wording; six are fixed, with no change on the three earlier runs, and flipped or
+  scaled values still fail. The seventh is the decomposition witness, left as documented in its
+  case: its floor value is 1.584% against 1.584% in the fixture.
+- `robustness_pca_butterfly_not_implemented` no longer limits `analyze_rv_curve` to one call: the
+  tool's own error hint suggests the second one.
+- 13 unsupported numbers, against 87: units ("per +1bp"), losses written in words, "Euribor 6M -
+  24bp", spans of years. None is an invented figure.
+- All notes read: no scaled sensitivity, no reversed break-even, no wrong comparison found.
+`claude-sonnet-5-6` became the default model after this run (ADR-002).
+
+Holdout set, run once on v5 with `claude-sonnet-5-6`: `evals/runs/20261225T105246Z` (5 cases, $0.32).
+- Raw score, kept as is: numeric 60%, trajectory 100%, refusal 100%, qualitative 100%,
+  unsupported numbers 10.1% (5, all signs or units written in words).
+- Compared by hand with the fixtures, every figure is right. The two numeric failures are labels:
+  "10Y NSS residual" without "Euribor", "2Y ESTR zero rate" for "2y zero rate". The cases are left
+  unchanged, as the holdout rule requires.
+- Limits seen, not prompt-tuned: asked for the gap between two premiums, the agent gives both and
+  declines to subtract them (5.82bp); asked whether 3M of carry makes up for 1.76bp of richness,
+  it says no tool gives the break-even yield move (about 1.74bp by hand). Both need a tool, not
+  a prompt.
+
+The holdout set was never run on v3 or v4.
